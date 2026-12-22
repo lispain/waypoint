@@ -4,7 +4,6 @@
 
 > **비공식 앱 안내** — 웨이포인트는 개인이 만든 비공식 프로젝트이며 **Tesla, Inc.와 제휴·승인·후원·보증 관계가 없습니다.** `Tesla`, `Model Y` 등은 Tesla, Inc.의 상표입니다.
 
-드라이브로그(`com.lispain.teslablelogger`)와는 별도 번들 ID(`com.lispain.waypoint`)를 사용해 같은 아이폰에 나란히 설치할 수 있습니다.
 
 ---
 
