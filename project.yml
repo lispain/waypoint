@@ -1,0 +1,76 @@
+name: TeslaBLELogger
+options:
+  bundleIdPrefix: com.lispain
+  deploymentTarget:
+    iOS: "16.2"
+packages:
+  TeslaBLEKeyKit:
+    path: Packages/TeslaBLEKeyKit
+  KNSDK:
+    url: https://github.com/kakaomob/KNSDK-UI.git
+    exactVersion: 1.12.22
+targets:
+  TeslaBLELogger:
+    type: application
+    platform: iOS
+    sources:
+      - path: TeslaBLELogger
+    dependencies:
+      - package: TeslaBLEKeyKit
+      - package: KNSDK
+    info:
+      path: TeslaBLELogger/Info.plist
+      properties:
+        CFBundleDisplayName: 웨이포인트
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleIconName: AppIcon
+        UILaunchStoryboardName: ""
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSBluetoothAlwaysUsageDescription: 차량과 블루투스로 연결해 목적지를 전송합니다.
+        NSBluetoothPeripheralUsageDescription: 차량과 블루투스로 연결해 목적지를 전송합니다.
+        NSLocationWhenInUseUsageDescription: 경유지 자동 전환을 위해 현재 위치를 사용합니다.
+        NSLocationAlwaysAndWhenInUseUsageDescription: 백그라운드에서도 경유지 자동 전환을 위해 위치를 사용합니다.
+        UIBackgroundModes:
+          - bluetooth-central
+          - location
+          - audio
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
+        CFBundleURLTypes:
+          # 아이폰 단축어·자동화용 (drivelog://start)
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: com.lispain.waypoint.drivelog
+            CFBundleURLSchemes:
+              - drivelog
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSExceptionDomains:
+            kakao.com:
+              NSExceptionAllowsInsecureHTTPLoads: true
+              NSExceptionRequiresForwardSecrecy: false
+              NSIncludesSubdomains: true
+              NSTemporaryExceptionMinimumTLSVersion: TLSv1.0
+    settings:
+      base:
+        PRODUCT_NAME: Waypoint
+        PRODUCT_BUNDLE_IDENTIFIER: com.lispain.waypoint
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "0.1.1"
+        CURRENT_PROJECT_VERSION: "2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # 카카오내비 풀 UI(KNNaviView) 헤더를 Swift에 노출
+        SWIFT_OBJC_BRIDGING_HEADER: TeslaBLELogger/Bridging-Header.h
+schemes:
+  TeslaBLELogger:
+    build:
+      targets:
+        TeslaBLELogger: all
+    run:
+      config: Debug
+    archive:
+      config: Release

@@ -1,0 +1,350 @@
+import SwiftUI
+import UIKit
+
+struct ContentView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        TabView(selection: $model.selectedTab) {
+            DestinationView()
+                .tabItem { Label("목적지", systemImage: "location.north.fill") }
+                .tag(0)
+            SettingsView()
+                .tabItem { Label("설정", systemImage: "key.fill") }
+                .tag(1)
+        }
+        .tint(DriveTheme.blue)
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+// MARK: - 설정 탭 (웨이포인트: 목적지 전송에 필요한 것만)
+
+struct SettingsView: View {
+    @EnvironmentObject var model: AppModel
+    @AppStorage(DriveSettingsKey.autoConnectOnLaunch) private var autoConnectOnLaunch = true
+
+    @Environment(\.openURL) private var openURL
+
+    @State private var showPairing = false
+    @State private var showPlaces = false
+    @State private var showKakaoGuide = false
+    @State private var showGuide = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    DriveScreenHeader(title: "설정", subtitle: "연결과 주소를 정해요")
+                    vehicleSection
+                    placesSection
+                    kakaoKeySection
+                    guideSection
+                    legalSection
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+            }
+            .background(DriveTheme.background.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
+        }
+        .sheet(isPresented: $showGuide) {
+            WaypointGuideSheet()
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: 차량 연결
+
+    private var vehicleSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "차량 연결")
+            DriveCard(spacing: 14) {
+                DriveInfoRow(title: "블루투스 (\(model.vehicleName))",
+                             subtitle: model.vin.isEmpty ? "VIN을 넣고 키를 등록하세요" : "키 등록 완료 · 자동 연결") {
+                    Text(bluetoothState.text)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(bluetoothState.color)
+                }
+                DriveHairline()
+                DriveToggleRow(title: "앱 열면 자동 연결",
+                               subtitle: "VIN이 등록돼 있으면 앱을 열 때 차량에 연결해요",
+                               isOn: $autoConnectOnLaunch)
+                if autoConnectOnLaunch {
+                    Text("앱을 열거나 포그라운드로 올라오면 VIN으로 알아서 연결해요.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textTertiary)
+                }
+                DriveHairline()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showPairing.toggle() }
+                } label: {
+                    DriveDisclosureRow(title: "차량 등록 · 페어링",
+                                       subtitle: "VIN, 차량 이름, 키 등록",
+                                       isExpanded: showPairing)
+                }
+                .buttonStyle(.plain)
+                if showPairing {
+                    pairingFields
+                }
+            }
+        }
+    }
+
+    private var pairingFields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("VIN (17자리)", text: $model.vin)
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+                .driveField()
+            TextField("차량 이름", text: $model.vehicleName)
+                .autocorrectionDisabled()
+                .driveField()
+            Toggle("소유자 권한으로 등록", isOn: $model.pairAsOwner)
+                .tint(DriveTheme.green)
+                .font(.system(size: 14))
+                .foregroundStyle(DriveTheme.textSecondary)
+            DrivePrimaryButton(title: "차량에 키 등록 요청",
+                               tint: DriveTheme.blue,
+                               enabled: !model.vin.isEmpty) {
+                model.requestPairing()
+            }
+            Text("1. 차량 근처에서 위 버튼을 누르세요.\n2. 차량 화면에 키 추가 안내가 뜨면 카드키를 센터콘솔에 대고 승인하세요.\n3. 승인 후 앱으로 돌아오면 차량과 연결됩니다.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textSecondary)
+            Text(model.statusText)
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textTertiary)
+            Button(role: .destructive) {
+                model.resetKey()
+            } label: {
+                Text("저장된 키 삭제")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(DriveTheme.red)
+            }
+            .buttonStyle(.plain)
+            Text("키를 지우면 차량 설정에서도 이 키를 삭제해야 합니다.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textTertiary)
+        }
+        .padding(.top, 4)
+    }
+
+    // MARK: 집 / 회사 주소
+
+    private var placesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "집 / 회사 주소")
+            DriveCard(spacing: 14) {
+                DriveInfoRow(title: "집 / 회사 주소",
+                             subtitle: "주소만 넣으면 좌표를 찾아 채워요") {
+                    Text(placesReady ? "저장됨" : "설정 필요")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(placesReady ? DriveTheme.textPrimary : DriveTheme.orange)
+                }
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showPlaces.toggle() }
+                } label: {
+                    DriveDisclosureRow(title: "주소 설정",
+                                       subtitle: "주소만 넣으면 좌표를 찾아 채워요",
+                                       isExpanded: showPlaces)
+                }
+                .buttonStyle(.plain)
+                if showPlaces {
+                    PlaceFieldsView(title: "집", name: $model.homeName, address: $model.homeAddress,
+                                    latitude: $model.homeLatitudeText, longitude: $model.homeLongitudeText)
+                    Divider().overlay(DriveTheme.stroke)
+                    PlaceFieldsView(title: "회사", name: $model.companyName, address: $model.companyAddress,
+                                    latitude: $model.companyLatitudeText, longitude: $model.companyLongitudeText)
+                }
+            }
+        }
+    }
+
+    // MARK: 카카오 REST API 키
+
+    private var kakaoKeySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "카카오 REST API 키")
+            DriveCard(spacing: 12) {
+                DriveInfoRow(title: "카카오 REST API 키",
+                             subtitle: model.kakaoKey.trimmingCharacters(in: .whitespaces).isEmpty
+                                ? "키를 넣으면 장소·주소 검색을 쓸 수 있어요"
+                                : "입력됨 · 장소·주소 검색") {
+                    Text(kakaoKeyState.text)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(kakaoKeyState.color)
+                }
+                SecureField("Kakao REST API 키", text: $model.kakaoKey)
+                    .autocorrectionDisabled()
+                    .driveField()
+                Text("목적지 검색과 주소로 좌표 찾기에 쓰는 키예요. 키는 이 폰에만 저장됩니다.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                DriveHairline()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showKakaoGuide.toggle() }
+                } label: {
+                    DriveDisclosureRow(title: "발급 방법 보기",
+                                       subtitle: "무료 · 약 2분 소요",
+                                       isExpanded: showKakaoGuide)
+                }
+                .buttonStyle(.plain)
+                if showKakaoGuide {
+                    kakaoGuide
+                }
+            }
+        }
+    }
+
+    /// 카카오 REST API 키 발급 안내(접힘 기본). 개발자센터에서 REST API 키만 복사하면 된다.
+    private var kakaoGuide: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            kakaoGuideStep("1", "카카오 디벨로퍼스(developers.kakao.com)에 접속해 카카오 계정으로 로그인하세요.")
+            kakaoGuideStep("2", "상단 [내 애플리케이션] → [애플리케이션 추가하기]를 누르고 앱 이름(예: 웨이포인트)과 사업자명을 입력해 만듭니다.")
+            kakaoGuideStep("3", "만든 앱을 열고 왼쪽 [앱 키] 메뉴에서 REST API 키 옆 [복사]를 누르세요.")
+            kakaoGuideStep("4", "(참고) 장소·주소 검색(로컬 API)은 별도 유료 결제 없이 기본 무료 호출량으로 바로 쓸 수 있고, 이 앱은 네이티브 앱 키나 iOS 번들 ID 등록이 필요 없어요.")
+            kakaoGuideStep("5", "복사한 키를 위 입력칸에 붙여 넣으면 끝! 키는 외부로 전송되지 않고 이 폰에만 저장돼요.")
+            Text("검색이 실패(HTTP 401/403)하면 복사한 키가 REST API 키가 맞는지(JavaScript·네이티브·Admin 키 아님) 확인하고, [제품 설정] → [카카오맵]이 켜져 있는지도 확인해 주세요.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                openURL(URL(string: "https://developers.kakao.com/console/app")!)
+            } label: {
+                Text("developers.kakao.com 열기")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DriveTheme.blue)
+                    .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.top, 2)
+    }
+
+    private func kakaoGuideStep(_ number: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(number)
+                .font(.system(size: 11, weight: .heavy))
+                .foregroundStyle(Color.white)
+                .frame(width: 18, height: 18)
+                .background(DriveTheme.blue)
+                .clipShape(Circle())
+            Text(text)
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    // MARK: 사용법 · 기능 안내
+
+    private var guideSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "도움말")
+            DriveCard(spacing: 10) {
+                Button {
+                    showGuide = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "questionmark.circle.fill")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(DriveTheme.blue)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("사용법 · 기능 안내")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(DriveTheme.textPrimary)
+                            Text("처음 설정, 검색, 즐겨찾기, 경유지 자동 전환까지 한눈에")
+                                .font(.system(size: 12))
+                                .foregroundStyle(DriveTheme.textSecondary)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(DriveTheme.textTertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("사용법 · 기능 안내")
+            }
+        }
+    }
+
+    // MARK: 앱 정보 · 고지
+
+    private var legalSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "앱 정보 · 고지")
+            DriveCard(spacing: 10) {
+                HStack {
+                    Text("웨이포인트")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(DriveTheme.textPrimary)
+                    Spacer(minLength: 8)
+                    Text(WaypointAppInfo.versionText)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                }
+                DriveHairline()
+                legalText(WaypointAppInfo.unofficialNotice)
+                legalText(WaypointAppInfo.safetyNotice)
+                legalText(WaypointAppInfo.privacyNotice)
+                legalText(WaypointAppInfo.licenseNotice)
+            }
+        }
+    }
+
+    private func legalText(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(DriveTheme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: 상태
+
+    private var bluetoothState: (text: String, color: Color) {
+        guard model.isLogging else {
+            if model.vin.isEmpty { return ("미등록", DriveTheme.textTertiary) }
+            return ("대기", DriveTheme.textSecondary)
+        }
+        // 실제 연결 상태 기준: 서비스가 연결됨이고 최근(12초 이내) BLE 샘플이 들어왔을 때만 초록 '연결됨'.
+        // BLE가 끊겨 재연결 중이거나 샘플이 12초 이상 끊기면 주황 '연결 대기 중'.
+        if model.service.status == .connected, model.isBLESampleFresh {
+            return ("연결됨", DriveTheme.green)
+        }
+        return ("연결 대기 중", DriveTheme.orange)
+    }
+
+    private var kakaoKeyState: (text: String, color: Color) {
+        if model.kakaoKey.trimmingCharacters(in: .whitespaces).isEmpty {
+            return ("키 필요", DriveTheme.orange)
+        }
+        return ("입력됨", DriveTheme.green)
+    }
+
+    private var placesReady: Bool {
+        model.homePlace != nil && model.companyPlace != nil
+    }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+struct IdentifiableURL: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
+}
