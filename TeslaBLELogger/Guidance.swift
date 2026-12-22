@@ -720,7 +720,7 @@ final class RouteGuideService: ObservableObject {
         guard !apiKey.isEmpty else { return }
         // 카카오 단속 안내(KNSDK)도 같은 목적지로 경로 주행(KNTrip) 모드를 쓰게 맞춘다.
         // 목적지가 바뀌면 새 KNTrip으로 전환하고, 도착·취소는 clear()에서 안전운행 모드로 돌린다.
-        // sessionKey(전송 그룹#정차지 단계)는 안내 시작 멘트 중복 재생 방지에 쓴다(0.7.147).
+        // sessionKey(자동 전환은 전송 그룹 ID, 그 밖에는 전송 그룹#정차지 단계)는 안내 시작 멘트 중복 재생 방지에 쓴다(0.7.147·웨이포인트 0.1.1).
         KakaoSafetyService.shared.setTripDestination(name: destinationName,
                                                      latitude: destLat, longitude: destLon,
                                                      sessionKey: sessionKey)

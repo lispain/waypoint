@@ -1484,11 +1484,15 @@ struct DashboardView: View {
         sample.routeEnergyAtArrival.map { max(0, Int($0.rounded())) }
     }
 
-    /// 안내 시작 멘트 중복 방지용 여정 세션 키: 전송 그룹 + 정차지 단계.
-    /// 같은 목적지라도 새로 전송하면 새 그룹 ID가 나오고, 경유지가 다음 단계로 넘어가면 stopIndex가 바뀐다.
+    /// 안내 시작 멘트 중복 방지용 여정 세션 키(웨이포인트 0.1.1).
+    /// - 자동 전환 켜짐: 전송 그룹 ID만 쓴다. 출발지에서 처음 보내는 경로(stopIndex 0)에서는 시작 멘트가
+    ///   나오고, 같은 여정 안에서 다음 목적지로 자동 전환될 때는 키가 같아 시작 멘트를 생략한다.
+    /// - 자동 전환 꺼짐: 전송 그룹 + 정차지 단계. 같은 목적지라도 새로 전송하면 새 그룹 ID가 나오고,
+    ///   경유지가 다음 단계로 넘어가면 stopIndex가 바뀌어 시작 멘트가 다시 나온다.
     /// 앱 재시작·저장 경로 복원·BLE 재연결에서는 같은 키가 유지돼 시작 멘트를 다시 재생하지 않는다.
     private static func guidanceSessionKey(_ destination: SendRecord) -> String {
-        "\(destination.groupId.uuidString)#\(destination.stopIndex)"
+        if destination.autoSwitch { return destination.groupId.uuidString }
+        return "\(destination.groupId.uuidString)#\(destination.stopIndex)"
     }
 
     // MARK: 이번 구간 · 주행 시간 · 누적거리

@@ -56,11 +56,13 @@ final class ActiveRouteSafetyFilter {
     private var vehicleConnected = false
     private var naviModeActive = false
     /// 지금 KNTrip 경로 주행 모드로 시작하려는 안내 세션 키(0.7.147).
-    /// 전송 그룹 ID + 정차지 단계(+ 경유지)로 만든다.
+    /// 자동 전환 경로는 전송 그룹 ID(자동 전환 중에는 같은 키라 시작 멘트를 생략),
+    /// 그 밖에는 전송 그룹 ID + 정차지 단계(+ 경유지)로 만든다(웨이포인트 0.1.1).
     private var tripSessionKey = ""
     /// "안내를 시작합니다" 시작 멘트를 이미 한 번 재생한 안내 세션 키.
     /// 앱 재시작·저장 경로 복원·BLE 재연결로 같은 여정을 다시 시작해도 중복 재생하지 않도록
-    /// UserDefaults에 저장해 둔다. 새 목적지 전송·경유지 다음 단계 전환은 키가 달라져 다시 재생한다.
+    /// UserDefaults에 저장해 둔다. 새 목적지 전송과 자동 전환이 꺼진 경유지 다음 단계 전환은
+    /// 키가 달라져 다시 재생하고, 자동 전환으로 다음 목적지에 넘어갈 때는 같은 키라 생략한다(웨이포인트 0.1.1).
     private var startGuideAnnouncedKey: String
     private static let startGuideAnnouncedKeyDefaultsKey = "kakao.startGuide.announcedSessionKey"
 
@@ -380,8 +382,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     private var tripDestination: KakaoTripDestination?
     /// 활성 경로 안내(목적지가 있는 KNTrip/SDK 안내) 중인지 — 백그라운드 위치 유지 판단용(0.7.147).
     var hasActiveTripDestination: Bool { tripDestination != nil }
-    /// 지금 여정의 안내 세션 키(전송 그룹#정차지 단계). 앱이 직접 만들어 넘기고,
-    /// 없으면 목적지 키를 쓴다. 안내 시작 멘트 중복 재생 방지에 쓴다(0.7.147).
+    /// 지금 여정의 안내 세션 키(자동 전환은 전송 그룹 ID, 그 밖에는 전송 그룹#정차지 단계).
+    /// 앱이 직접 만들어 넘기고, 없으면 목적지 키를 쓴다. 안내 시작 멘트 중복 재생 방지에 쓴다(0.7.147).
     private var tripSessionKey = ""
 
     /// 실제로 guidance.start(with: trip)에 넣을 세션 키(경유지가 있으면 함께 넣는다).
@@ -1459,10 +1461,11 @@ final class KakaoSafetyService: NSObject, ObservableObject,
                         || (aVoiceGuide.voiceCode == .alram && recentActiveAlert))
             }
         } else if aVoiceGuide.voiceCode == .startGuide {
-            // 0.7.147: "안내를 시작합니다" 시작 멘트는 같은 안내 세션(전송 그룹#정차지 단계)에 대해
+            // 0.7.147: "안내를 시작합니다" 시작 멘트는 같은 안내 세션에 대해
             // 한 번만 재생한다. 앱이 백그라운드에서 종료됐다가 복귀해 저장 경로를 복원하고
             // SDK 경로 주행 모드를 다시 시작할 때 중복으로 나오지 않게 막는다.
-            // 새 목적지를 새로 보내거나 경유지가 다음 단계로 넘어갈 때는 키가 달라져 다시 나온다.
+            // 새 목적지를 새로 보내거나(자동 전환이 꺼진 경우) 경유지가 다음 단계로 넘어갈 때는
+            // 키가 달라져 다시 나온다. 자동 전환으로 다음 목적지에 넘어갈 때는 같은 키라 생략한다(웨이포인트 0.1.1).
             if DriveSettings.voiceStartEnd {
                 let allowStart = ActiveRouteSafetyFilter.shared.consumeStartGuideAnnouncement()
                 if !allowStart {
