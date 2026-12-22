@@ -1,5 +1,8 @@
 import SwiftUI
 import UIKit
+import Combine
+import CoreBluetooth
+import CoreLocation
 
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
@@ -25,17 +28,21 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.autoConnectOnLaunch) private var autoConnectOnLaunch = true
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var showPairing = false
     @State private var showPlaces = false
     @State private var showKakaoGuide = false
     @State private var showGuide = false
+    @State private var locationStatus: CLAuthorizationStatus = .notDetermined
+    @State private var bluetoothAuth: CBManagerAuthorization = .notDetermined
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     DriveScreenHeader(title: "설정", subtitle: "연결과 주소를 정해요")
+                    permissionSection
                     vehicleSection
                     placesSection
                     kakaoKeySection
@@ -53,6 +60,119 @@ struct SettingsView: View {
             WaypointGuideSheet()
         }
         .environment(\.colorScheme, .dark)
+        .onAppear { refreshPermissionStatus() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { refreshPermissionStatus() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            refreshPermissionStatus()
+        }
+    }
+
+    // MARK: 필수 권한 설정
+
+    /// 설정 탭 맨 위의 '필수 권한 설정' 카드.
+    /// 백그라운드 경유지 자동 전환에는 위치 '항상 허용'과 블루투스 허용이 필수다.
+    private var permissionSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "필수 권한 설정")
+            DriveCard(spacing: 12) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(permissionsAllGood ? DriveTheme.green : DriveTheme.orange)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("경유지 자동 전환에 꼭 필요해요")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(DriveTheme.textPrimary)
+                        Text("화면이 꺼져 있거나 다른 앱을 보는 동안에도 경유지를 자동으로 바꾸려면 아래 두 권한을 허용해 주세요.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(DriveTheme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                DriveHairline()
+                DriveInfoRow(title: "위치 권한",
+                             subtitle: "반드시 '항상 허용' (화면 꺼짐·다른 앱 사용 중 자동 전환)") {
+                    Text(locationStatusInfo.text)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(locationStatusInfo.color)
+                }
+                Text("'앱을 사용하는 동안'으로 두면 화면을 끄거나 다른 앱을 보는 동안 경유지 반경 진입을 감지하지 못해 자동 전환이 동작하지 않을 수 있어요.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("설정 → 웨이포인트 → 위치 → 항상 허용")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DriveTheme.blue)
+                if locationStatus == .notDetermined {
+                    DriveTextButton(title: "위치 권한 요청하기", tint: DriveTheme.blue) {
+                        model.locationManager.requestPermission()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { refreshPermissionStatus() }
+                    }
+                }
+                DriveHairline()
+                DriveInfoRow(title: "블루투스",
+                             subtitle: "허용 필수 · 화면이 꺼져도 차량 연결·목적지 전송 유지") {
+                    Text(bluetoothStatusInfo.text)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(bluetoothStatusInfo.color)
+                }
+                DrivePrimaryButton(title: "iOS 설정 열기", tint: DriveTheme.blue) {
+                    openSystemSettings()
+                }
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: DriveTheme.radius, style: .continuous)
+                    .stroke((permissionsAllGood ? DriveTheme.green : DriveTheme.orange).opacity(0.4),
+                            lineWidth: 1)
+            )
+        }
+    }
+
+    private func refreshPermissionStatus() {
+        locationStatus = model.locationManager.authorizationStatus
+        bluetoothAuth = CBManager.authorization
+    }
+
+    private func openSystemSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+    }
+
+    private var permissionsAllGood: Bool {
+        locationStatus == .authorizedAlways && bluetoothAuth == .allowedAlways
+    }
+
+    private var locationStatusInfo: (text: String, color: Color) {
+        switch locationStatus {
+        case .authorizedAlways:
+            return ("항상 허용", DriveTheme.green)
+        case .authorizedWhenInUse:
+            return ("앱 사용 중", DriveTheme.orange)
+        case .denied, .restricted:
+            return ("거부됨", DriveTheme.orange)
+        case .notDetermined:
+            return ("설정 필요", DriveTheme.orange)
+        @unknown default:
+            return ("설정 필요", DriveTheme.orange)
+        }
+    }
+
+    private var bluetoothStatusInfo: (text: String, color: Color) {
+        switch bluetoothAuth {
+        case .allowedAlways:
+            return ("허용됨", DriveTheme.green)
+        case .denied, .restricted:
+            return ("거부됨", DriveTheme.orange)
+        case .notDetermined:
+            return ("설정 필요", DriveTheme.orange)
+        @unknown default:
+            return ("설정 필요", DriveTheme.orange)
+        }
     }
 
     // MARK: 차량 연결

@@ -40,6 +40,8 @@ struct WaypointGuideSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             DriveSectionTitle(text: "처음 설정 (3단계)")
             DriveCard(spacing: 12) {
+                permissionCallout
+                DriveHairline()
                 setupStep(number: "1", title: "차량 등록",
                           text: "설정에서 VIN 17자리를 넣고 '차량에 키 등록 요청'을 누른 뒤, 차량 화면 안내에 따라 카드키를 센터콘솔에 대고 승인하세요.")
                 DriveHairline()
@@ -50,6 +52,28 @@ struct WaypointGuideSheet: View {
                           text: "설정 > 주소 설정에서 주소를 넣고 '주소로 좌표 찾기'를 누르면 좌표까지 채워져요.")
             }
         }
+    }
+
+    /// 처음 설정 카드 맨 위의 필수 권한 안내.
+    private var permissionCallout: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(DriveTheme.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("필수 권한: 위치 '항상 허용' + 블루투스 허용")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Text("설정 탭 맨 위 '필수 권한 설정'에서 상태를 확인하세요. 위치를 '앱을 사용하는 동안'으로 두면 화면이 꺼져 있거나 다른 앱을 보는 동안 경유지 자동 전환이 동작하지 않을 수 있어요.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(12)
+        .background(DriveTheme.orange.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func setupStep(number: String, title: String, text: String) -> some View {

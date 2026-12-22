@@ -26,6 +26,9 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
         manager.allowsBackgroundLocationUpdates = true
     }
 
+    /// 현재 위치 권한 상태(설정 화면의 '필수 권한 설정' 표시용).
+    var authorizationStatus: CLAuthorizationStatus { manager.authorizationStatus }
+
     func requestPermission() {
         manager.requestAlwaysAuthorization()
     }
