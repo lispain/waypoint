@@ -1433,7 +1433,8 @@ struct DestinationView: View {
                 pendingRoutePlan = PendingRoutePlan(options: plan.options,
                                                     defaultOptionID: plan.defaultOptionID,
                                                     manualWaypoints: manualWaypoints,
-                                                    finalStop: finalStop)
+                                                    finalStop: finalStop,
+                                                    identicalRoutes: plan.identicalRoutes)
             }
         }
     }
@@ -2298,6 +2299,9 @@ enum KakaoRecommendedRoutePlanner {
         var note: String
         /// 진단 로그에 남길 한 줄 요약(후보별 자동 경유지 결과·검증 실패 이유).
         var diagnostic: String = ""
+        /// 추천(큰길 우선)과 최단 시간 경로가 완전히 동일해 1개로 합쳐졌는지(0.1.19).
+        /// 다른 후보 호출이 실패해 1개만 남은 경우와 구분한다.
+        var identicalRoutes: Bool = false
     }
 
     /// plan() 결과. 팝업으로 띄울 성공과 실패를 나눈다.
@@ -2462,21 +2466,25 @@ enum KakaoRecommendedRoutePlanner {
                 return .failed(reason: "경로 후보 없음", detail: "10km 미만 후보 없음")
             }
             // 두 후보가 완전히 동일한 경로일 때만 RECOMMEND 1개로 합친다(10km 이상과 같은 규칙).
+            var identicalRoutes = false
             if let recommendBase, let timeBase,
                maxSeparation(between: recommendBase, and: timeBase) < identicalMaxSepM,
                abs(recommendBase.distanceM - timeBase.distanceM) <= identicalDistanceToleranceM,
                abs(recommendBase.durationSec - timeBase.durationSec) <= identicalDurationToleranceSec {
                 shortOptions = [shortOptions[0]]
+                identicalRoutes = true
             }
             // 기본 선택은 소요 시간이 더 짧은 쪽. 같으면 먼저 들어온 RECOMMEND.
             let defaultID = shortOptions.reduce(shortOptions[0]) { best, item in
                 item.durationSeconds < best.durationSeconds ? item : best
             }.id
             let diagnostic = "10km 미만 · 자동 경유지 없이 전송 · 후보 \(shortOptions.count)개"
+                + (identicalRoutes ? " · 추천·최단 동일" : "")
             return .planned(Plan(options: shortOptions,
                                  defaultOptionID: defaultID,
                                  note: "카카오 경로 후보 \(shortOptions.count)개 · 10km 미만 자동 경유지 없음",
-                                 diagnostic: diagnostic))
+                                 diagnostic: diagnostic,
+                                 identicalRoutes: identicalRoutes))
         }
 
         // 두 후보가 모두 받아지면 지도에서 가장 크게 갈라지는 거리(최대 이격 거리)를 잰다.
@@ -2526,11 +2534,13 @@ enum KakaoRecommendedRoutePlanner {
         // 다만 두 경로가 완벽히 동일할 때(최대 이격 100m 미만 · 거리 차 100m 이내 · 시간 차 30초 이내)만
         // RECOMMEND 1개로 합친다. 조금이라도 다르면 2개 모두 표시한다.
         var options = built
+        var identicalRoutes = false
         if let recommendBase, let timeBase, let recommended = recommendOption.option,
            maxSeparation(between: recommendBase, and: timeBase) < identicalMaxSepM,
            abs(recommendBase.distanceM - timeBase.distanceM) <= identicalDistanceToleranceM,
            abs(recommendBase.durationSec - timeBase.durationSec) <= identicalDurationToleranceSec {
             options = [recommended]
+            identicalRoutes = true
         }
         // 기본 선택은 소요 시간이 더 짧은 쪽. 같으면 먼저 들어온 RECOMMEND.
         let defaultID = options.reduce(options[0]) { best, item in
@@ -2541,10 +2551,12 @@ enum KakaoRecommendedRoutePlanner {
             ? "카카오 경로 후보 \(options.count)개 · 자동 경유지 \(maxAuto)곳 자동 등록"
             : "카카오 경로 후보 \(options.count)개 · 자동 경유지 없음"
         let diagnostic = "후보 \(options.count)개 · " + notes.joined(separator: " · ")
+            + (identicalRoutes ? " · 추천·최단 동일" : "")
         return .planned(Plan(options: options,
                              defaultOptionID: defaultID,
                              note: planNote,
-                             diagnostic: diagnostic))
+                             diagnostic: diagnostic,
+                             identicalRoutes: identicalRoutes))
     }
 
     /// 후보 경로 1개에서 자동 경유지(최대 4곳)를 뽑고, 자동 경유지를 끼운 경로를 다시 받아
@@ -3342,6 +3354,8 @@ struct PendingRoutePlan: Identifiable {
     /// 사용자가 원래 고른 수동 경유지. '경유지 없이 전송'에 그대로 쓴다.
     var manualWaypoints: [StopDraft]
     var finalStop: StopDraft
+    /// 추천(큰길 우선)과 최단 시간 경로가 완전히 동일해 1개로 합쳐졌는지(0.1.19).
+    var identicalRoutes: Bool = false
     /// 후보 id로 경로를 찾는다.
     func option(id: String) -> KakaoRecommendedRoutePlanner.RouteOption? {
         options.first { $0.id == id }
@@ -3423,6 +3437,18 @@ struct RouteCompareSheet: View {
                     }
                 } else {
                     singleOptionRow(selectedOption)
+                    if pending.identicalRoutes {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(DriveTheme.green)
+                            Text("추천(큰길 우선)과 최단 시간 경로가 동일해 하나만 표시해요")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(DriveTheme.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                    }
                 }
                 HStack(spacing: 8) {
                     Image(systemName: "mappin.circle.fill")
