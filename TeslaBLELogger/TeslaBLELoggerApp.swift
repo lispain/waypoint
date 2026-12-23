@@ -5,12 +5,6 @@ struct TeslaBLELoggerApp: App {
     init() {
         // 미니멀 컨셉 제거(0.7.77): 예전 미니멀 선택을 원형으로 마이그레이션.
         DriveSettings.migrateLegacyDriveUIStyle()
-        // 정션뷰 비율별 설정(0.7.113): 0.7.112 공용 키 값을 비율별 키로 한 번 복사.
-        DriveSettings.migrateJunctionAspectSettingsIfNeeded()
-        // 차선 안내 가로 위치 기본값을 정중앙(0)으로(0.7.140): 예전 기본값 -24만 0으로 한 번 옮긴다.
-        DriveSettings.migrateLaneOffsetCenterIfNeeded()
-        // IMG_9695 구도(0.7.142): 차선·정션뷰 저장값을 한 번 새 기본값으로 맞춘다.
-        DriveSettings.migrateIMG9695LayoutIfNeeded()
     }
 
     @StateObject private var model = AppModel()

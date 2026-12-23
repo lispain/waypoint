@@ -71,17 +71,6 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
         configuredPause = pauseAutomatically
     }
 
-    func start() {
-        manager.startUpdatingLocation()
-        isUpdating = true
-    }
-
-    func stop() {
-        guard isUpdating else { return }
-        manager.stopUpdatingLocation()
-        isUpdating = false
-    }
-
     /// 승인 상태가 바뀌어도 백그라운드 위치 수신 설정이 풀리지 않게 다시 보장한다(0.7.147).
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus

@@ -50,24 +50,38 @@ final class AppModel: ObservableObject {
     private static let phoneDrivingSpeedKmh: Double = 8
     /// 폰 GPS 최신 위치. BLE 샘플이 멈춰도 경로안내·지도 현위치가 이어지게 화면이 본다.
     @Published var lastPhoneLocation: CLLocation?
-    @Published var legs: [TripLeg] = []
+    @Published var legs: [TripLeg] = [] {
+        didSet { cachedLegsDescending = nil }
+    }
     @Published var pairAsOwner = false
     @Published var kakaoKey: String = "" {
         didSet {
-            if kakaoKey.isEmpty { KeychainStore.delete(account: "kakao-rest-key") }
-            else { KeychainStore.save(Data(kakaoKey.utf8), account: "kakao-rest-key") }
+            guard oldValue != kakaoKey else { return }
+            scheduleKeychainSave(kakaoKey, account: "kakao-rest-key")
         }
     }
     /// 카카오내비 KNSDK 초기화용 네이티브 앱 키 (REST 키와 다름, 같은 카카오 앱에서 발급)
     @Published var kakaoNativeKey: String = "" {
         didSet {
-            if kakaoNativeKey.isEmpty { KeychainStore.delete(account: "kakao-native-key") }
-            else { KeychainStore.save(Data(kakaoNativeKey.utf8), account: "kakao-native-key") }
+            guard oldValue != kakaoNativeKey else { return }
+            scheduleKeychainSave(kakaoNativeKey, account: "kakao-native-key")
         }
     }
     @Published var isSendingDestination = false
     @Published var destinationStatus = ""
-    @Published var sendRecords: [SendRecord] = []
+    @Published var sendRecords: [SendRecord] = [] {
+        didSet {
+            cachedSendRecordsDescending = nil
+            cachedRecentSendRecords = nil
+            cachedLatestSendRecord = nil
+        }
+    }
+    /// 정렬 캐시. 렌더·샘플마다 전체 정렬하지 않도록 sendRecords/legs가 바뀔 때만 비운다.
+    private var cachedSendRecordsDescending: [SendRecord]?
+    private var cachedRecentSendRecords: [SendRecord]?
+    /// 바깥 nil = 미계산, 안쪽 nil = 기록 없음.
+    private var cachedLatestSendRecord: SendRecord??
+    private var cachedLegsDescending: [TripLeg]?
     /// 이번 앱 실행(AppModel 인스턴스 생애) 중에 사용자가 실제로 목적지를 전송했거나
     /// 내비 모드에서 목적지·경유지를 고른 그룹 ID. 메모리 전용(UserDefaults 저장 안 함)이라
     /// 앱을 다시 켜면 빈 집합으로 시작한다. Dashboard가 차량 BLE 연결 전에 지난 실행의
@@ -88,8 +102,38 @@ final class AppModel: ObservableObject {
     private var autoStartSuppressedUntil: Date?
     private static let autoStartSuppression: TimeInterval = 10 * 60
 
+    /// 글자마다 UserDefaults/Keychain에 쓰지 않도록 키별로 0.5초 디바운스한다.
+    /// 메모리 값은 즉시 바뀌므로 화면·전송 동작에는 영향이 없고, 저장만 늦어진다.
+    private var pendingSettingSaves: [String: Task<Void, Never>] = [:]
+    private var pendingKeychainSaves: [String: Task<Void, Never>] = [:]
+
     private func saveSetting(_ value: String, _ key: String) {
-        UserDefaults.standard.set(value, forKey: key)
+        pendingSettingSaves[key]?.cancel()
+        pendingSettingSaves[key] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.pendingSettingSaves[key] = nil
+            guard UserDefaults.standard.string(forKey: key) != value else { return }
+            UserDefaults.standard.set(value, forKey: key)
+        }
+    }
+
+    private func scheduleKeychainSave(_ value: String, account: String) {
+        pendingKeychainSaves[account]?.cancel()
+        pendingKeychainSaves[account] = nil
+        // 비운 경우는 옛 키가 남지 않도록 즉시 지운다.
+        if value.isEmpty {
+            KeychainStore.delete(account: account)
+            return
+        }
+        pendingKeychainSaves[account] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.pendingKeychainSaves[account] = nil
+            let data = Data(value.utf8)
+            guard KeychainStore.load(account: account) != data else { return }
+            KeychainStore.save(data, account: account)
+        }
     }
 
     // 진행 중 경로 상태. 경유지 자동 전환 거리(기본 2km, 설정 2~10km)에 쓴다.
@@ -128,7 +172,7 @@ final class AppModel: ObservableObject {
         if hasActiveRoute || isSendingDestination { return true }
         if !routeStops.isEmpty && !routeCurrentSent { return true }
         if RouteGuideService.shared.guide != nil { return true }
-        if let latest = sendRecordsDescending.first,
+        if let latest = latestSendRecord,
            Date().timeIntervalSince(latest.sentAt) < 60 { return true }
         return false
     }
@@ -305,7 +349,6 @@ final class AppModel: ObservableObject {
     /// 실제로 로그를 보거나 내보낼 때만 `refreshLogText()`·`makeLogFile()`로 채운다.
     private(set) var logText: String = ""
 
-    private var cancellables = Set<AnyCancellable>()
     private var backupQueue: Task<Void, Never>?
     private var liveTickerTask: Task<Void, Never>?
     /// 앱이 앞에 떠 있는지(scenePhase != .background). 위치 프로필 계산에 쓴다(0.7.144).
@@ -325,13 +368,8 @@ final class AppModel: ObservableObject {
         legs = recorder.legs
         recorder.vehicleName = vehicleName
 
-        // 로그북·드라이브 상태가 바뀌면 이 모델을 보고 있는 화면도 다시 그린다.
-        logbook.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-        driveSync.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
+        // 웨이포인트 화면(목적지·설정)은 logbook/driveSync를 읽지 않으므로
+        // 그쪽 objectWillChange를 이 모델로 전파하지 않는다(불필요한 재렌더 방지).
         recorder.onLog = { [weak self] message in self?.appendLog(message) }
         KakaoSafetyService.shared.onLog = { [weak self] message in self?.appendLog(message) }
         SpeedCameraService.shared.onLog = { [weak self] message in self?.appendLog(message) }
@@ -343,15 +381,18 @@ final class AppModel: ObservableObject {
 
         service.onStatusChange = { [weak self] status in
             guard let self else { return }
+            let text: String
             switch status {
-            case .idle: self.statusText = "대기 중"
-            case .connecting: self.statusText = "차량 연결 중..."
-            case .pairing: self.statusText = "페어링 요청 중... 차량 화면에서 카드키를 대고 승인하세요"
-            case .connected: self.statusText = "연결됨, 기록 중"
-            case .paired: self.statusText = "키 등록 완료. 상태 탭에서 기록 시작을 누르세요"
-            case .info(let message): self.statusText = message
-            case .failed(let message): self.statusText = message
+            case .idle: text = "대기 중"
+            case .connecting: text = "차량 연결 중..."
+            case .pairing: text = "페어링 요청 중... 차량 화면에서 카드키를 대고 승인하세요"
+            case .connected: text = "연결됨, 기록 중"
+            case .paired: text = "키 등록 완료. 상태 탭에서 기록 시작을 누르세요"
+            case .info(let message): text = message
+            case .failed(let message): text = message
             }
+            // 같은 문구 재대입으로 @Published 전파(재렌더)가 일어나지 않게 막는다.
+            if self.statusText != text { self.statusText = text }
         }
         service.onSample = { [weak self] sample in
             guard let self else { return }
@@ -807,7 +848,7 @@ final class AppModel: ObservableObject {
     }
 
     /// 지금 필요한 위치 정밀도를 계산해 LocationManager에 반영한다(0.7.144 → 0.7.147).
-    /// - 정밀(최고 정확도): 구간 기록 중 · 기어 D/R 주행 중 · 경로 안내/경유 경로 있음 · 앞화면의 내비 탭.
+    /// - 정밀(최고 정확도): 구간 기록 중 · 기어 D/R 주행 중 · 경로 안내/경유 경로 있음.
     /// - 보통(10m): 앱이 앞에 있거나 기록 중인데 주차 중일 때. 거리 표시·검색·기록 유지용.
     /// - 꺼짐: 백그라운드에서 주차 중이고 기록도 경로 안내도 없을 때만(위치 업데이트 자체를 멈춘다).
     ///
@@ -819,15 +860,14 @@ final class AppModel: ObservableObject {
     func refreshLocationUsage() {
         let gearDriving = isDrivingContinuity && (lastSample?.gear.isDriving ?? false)
         let parkedSample = lastSample?.gear == .park
-        let naviForeground = appInForeground && selectedTab == 2
         // 활성 경로 안내: 경유 경로 진행·전송 재시도·앱 길안내(REST/SDK) 살아 있음·카카오 목적지 안내 중.
         let routeGuidance = hasActivePiPRoute || hasActiveRoute || !routeStops.isEmpty
             || KakaoSafetyService.shared.hasActiveTripDestination
         // 앱이 백그라운드로 내려가도 위치 업데이트를 유지해야 하는 상태.
         let keepInBackground = isLogging || isRecordingTrip || gearDriving || routeGuidance
-        // 최고 정확도가 필요한 상태: 기록 중 구간 · 기어 D/R 주행 · 활성 경로 안내 · 앞화면 내비 탭,
+        // 최고 정확도가 필요한 상태: 기록 중 구간 · 기어 D/R 주행 · 활성 경로 안내,
         // 또는 기록 중이면서 주차(P)는 아닌 상태.
-        let high = isRecordingTrip || gearDriving || hasActivePiPRoute || naviForeground
+        let high = isRecordingTrip || gearDriving || hasActivePiPRoute
             || (isLogging && !parkedSample)
         let active = high || keepInBackground || appInForeground
         // 저정밀 대기 상태에서의 자동 일시정지는 앱이 앞에 있을 때만 허용한다.
@@ -1145,12 +1185,30 @@ final class AppModel: ObservableObject {
             clientName: stop.effectiveClientName
         )
         sendRecords.append(record)
+        trimSendRecords()
         sessionSentGroupIds.insert(routeGroupId)
         Self.saveSendRecords(sendRecords)
     }
 
     var sendRecordsDescending: [SendRecord] {
-        sendRecords.sorted { $0.sentAt > $1.sentAt }
+        if let cached = cachedSendRecordsDescending { return cached }
+        let sorted = sendRecords.sorted { $0.sentAt > $1.sentAt }
+        cachedSendRecordsDescending = sorted
+        return sorted
+    }
+
+    /// 가장 최근 전송 기록. 전체 정렬 없이 max 탐색으로 구해 캐시한다(샘플마다 호출됨).
+    var latestSendRecord: SendRecord? {
+        if let cached = cachedLatestSendRecord { return cached }
+        let latest = sendRecords.max { $0.sentAt < $1.sentAt }
+        cachedLatestSendRecord = latest
+        return latest
+    }
+
+    /// 전송 기록은 최근 100개까지만 유지한다(오래된 기록부터 버린다).
+    private func trimSendRecords() {
+        guard sendRecords.count > 100 else { return }
+        sendRecords = Array(sendRecords.sorted { $0.sentAt < $1.sentAt }.suffix(100))
     }
 
     /// 주행 중 경유지를 끼워 넣을 때 쓸 현재 최종 목적지.
@@ -1274,6 +1332,7 @@ final class AppModel: ObservableObject {
             )
             sendRecords.append(record)
         }
+        trimSendRecords()
         Self.saveSendRecords(sendRecords)
         sessionSentGroupIds.insert(groupId)
         clearBleRouteForNaviPick()
@@ -1292,7 +1351,10 @@ final class AppModel: ObservableObject {
     /// 최근 전송 목록용. 집/회사는 처음부터 넣지 않는다.
     /// (차계부 자동 연결용 내부 전송 기록은 그대로 유지한다.)
     var recentSendRecords: [SendRecord] {
-        sendRecordsDescending.filter { $0.kind == .place }
+        if let cached = cachedRecentSendRecords { return cached }
+        let recent = sendRecordsDescending.filter { $0.kind == .place }
+        cachedRecentSendRecords = recent
+        return recent
     }
 
     func deleteSendRecord(id: UUID) {
@@ -1306,7 +1368,9 @@ final class AppModel: ObservableObject {
         guard let data = UserDefaults.standard.data(forKey: sendRecordsKey),
               let records = try? JSONDecoder().decode([SendRecord].self, from: data)
         else { return [] }
-        return records
+        // 예전에 쌓인 기록이 많아도 최근 100개만 불러온다.
+        guard records.count > 100 else { return records }
+        return Array(records.sorted { $0.sentAt < $1.sentAt }.suffix(100))
     }
 
     private static func saveSendRecords(_ records: [SendRecord]) {
@@ -1348,7 +1412,10 @@ final class AppModel: ObservableObject {
     }
 
     var legsDescending: [TripLeg] {
-        legs.sorted { $0.startAt > $1.startAt }
+        if let cached = cachedLegsDescending { return cached }
+        let sorted = legs.sorted { $0.startAt > $1.startAt }
+        cachedLegsDescending = sorted
+        return sorted
     }
 
     // MARK: - 구글 드라이브 자동 백업
