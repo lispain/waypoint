@@ -2418,10 +2418,13 @@ struct CommuteRouteSheet: View {
 enum KakaoRecommendedRoutePlanner {
     /// 팝업에서 비교·선택할 경로 후보 1개.
     struct RouteOption: Identifiable {
-        /// "RECOMMEND" / "TIME"
+        /// "RECOMMEND" / "TIME" / "FREE"
         var id: String
-        /// "추천 (큰길 우선)" / "최단 시간"
+        /// "추천 (큰길 우선)" / "최단 시간" / "무료 도로"
         var label: String
+        /// 무료 도로(FREE, 유료도로 제외 avoid=toll) 후보인지.
+        /// 팝업 전송 버튼 위 주의 문구를 이 후보를 골랐을 때만 보여 준다(0.7.184).
+        var isFreeRoad: Bool { id == "FREE" }
         /// 자동 경유지를 넣은 경로의 거리·예상 소요시간.
         var distanceMeters: Double
         var durationSeconds: Double
@@ -3763,6 +3766,9 @@ struct RouteCompareSheet: View {
                         .stroke(DriveTheme.stroke, lineWidth: 1))
                     .transition(.opacity)
                 }
+                if selectedOption.isFreeRoad {
+                    freeRoadWarningBanner
+                }
                 DrivePrimaryButton(title: "이 경로로 전송", tint: DriveTheme.blue,
                                    enabled: !isSendingDestination,
                                    dimmed: !vehicleConnected) {
@@ -3798,6 +3804,26 @@ struct RouteCompareSheet: View {
             guard sendNoticeSeq == seq else { return }
             withAnimation(.easeInOut(duration: 0.2)) { sendNotice = nil }
         }
+    }
+
+    /// 무료 도로(FREE) 후보를 선택했을 때만 전송 버튼 바로 위에 보여 주는 주의 문구(0.7.184).
+    private static let freeRoadWarning = "⚠️ 경유지 일부만으로 지정한 경로라 차량이 유료 도로로 갈 수 있어요. 주행 중 항상 주의를 기울여 주세요."
+
+    /// 주황/노란색 작은 글씨 1~2줄 + 연한 주황 둥근 배경. 폭이 좁으면 자동으로 줄바꿈한다.
+    private var freeRoadWarningBanner: some View {
+        Text(Self.freeRoadWarning)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(DriveTheme.orange)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(DriveTheme.orange.opacity(0.12))
+            )
+            .accessibilityElement(children: .combine)
     }
 
     /// 주황 핀 안내 문구. 자동 경유지가 없으면(갈라진 구간에 안전 지점 없음) 그 안내를 그대로 보여 준다.
