@@ -1898,6 +1898,12 @@ struct CommuteRouteSheet: View {
     /// 경유지가 이미 두 곳일 때 추가를 막고 보여 주는 안내(0.7.151).
     @State private var showLimitHint = false
     @State private var savedPreset: CommuteRoutePreset?
+    /// 경로 확인 미리보기(0.7.19). 저장 버튼 위 카카오 지도에 단순 경로를 그린다.
+    @State private var previewPolyline: [CLLocationCoordinate2D] = []
+    @State private var previewWaypointPoints: [CLLocationCoordinate2D] = []
+    @State private var previewSummary: String?
+    @State private var previewMessage: String?
+    @State private var previewLoading = false
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -2087,6 +2093,7 @@ struct CommuteRouteSheet: View {
                     }
                 }
                 autoSwitchDistanceCard
+                routePreviewCard
                 DrivePrimaryButton(title: direction.saveButtonTitle,
                                    tint: DriveTheme.blue,
                                    enabled: !waypoints.isEmpty) {
@@ -2103,6 +2110,153 @@ struct CommuteRouteSheet: View {
                     editing = false
                 }
             }
+        }
+    }
+
+    /// 저장 버튼 바로 위에 띄우는 단순 경로 확인 카드(0.7.19).
+    /// 출발지(집/회사, 없으면 현재 위치·첫 경유지)→경유지→목적지를 카카오 지도에
+    /// 파란 실선·출발 점·주황 핀·빨강 깃발로 보여 준다. 후보 비교·자동 경유지는 없다.
+    private var routePreviewCard: some View {
+        let final = destinationPlace
+        return DriveCard(spacing: 8) {
+            HStack(spacing: 8) {
+                Text("경로 확인")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                Spacer(minLength: 8)
+                if previewLoading {
+                    Text("경로 불러오는 중")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(DriveTheme.textTertiary)
+                } else if let previewSummary {
+                    Text(previewSummary)
+                        .font(.system(size: 13, weight: .heavy))
+                        .foregroundStyle(DriveTheme.blue)
+                }
+            }
+            if final == nil {
+                Text(direction.missingAddressHint)
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
+            } else if let final, !previewPolyline.isEmpty, !model.kakaoNativeKey.isEmpty {
+                RouteCompareMapView(
+                    candidates: [RouteCandidateOverlay(id: "commute-preview",
+                                                       points: previewPolyline,
+                                                       autoWaypoints: previewWaypointPoints)],
+                    selectedID: "commute-preview",
+                    destination: CLLocationCoordinate2D(latitude: final.latitude,
+                                                        longitude: final.longitude),
+                    nativeAppKey: model.kakaoNativeKey,
+                    unavailableHint: "경로 요약은 위에 그대로 보여요")
+                    .frame(height: 190)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                HStack(spacing: 10) {
+                    previewLegend(color: .blue, text: "경로")
+                    previewLegend(color: .blue, text: "출발")
+                    previewLegend(color: .orange, text: "경유지")
+                    previewLegend(color: .red, text: "목적지")
+                    Spacer(minLength: 0)
+                }
+            } else if !previewPolyline.isEmpty {
+                Text("설정에 카카오 네이티브 앱 키를 입력하면 지도로 경로를 보여 줘요")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(previewMessage ?? "경로를 불러오는 중")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task(id: previewKey) { await loadRoutePreview() }
+    }
+
+    private func previewLegend(color: Color, text: String) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(text)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(DriveTheme.textSecondary)
+        }
+    }
+
+    /// 미리보기 출발지. 출근이면 집, 퇴근이면 회사가 있고, 없으면 현재 위치,
+    /// 그것도 없으면 첫 경유지를 출발지로 쓴다.
+    private func previewOriginInfo(waypoints list: [StopDraft]) -> (place: DestinationPlace, remaining: [StopDraft])? {
+        let startPlace = direction == .toWork ? model.homePlace : model.companyPlace
+        if let startPlace { return (startPlace, list) }
+        if let location = model.lastPhoneLocation {
+            return (DestinationPlace(name: "현재 위치", roadAddress: "", lotAddress: "",
+                                     latitude: location.coordinate.latitude,
+                                     longitude: location.coordinate.longitude), list)
+        }
+        if let first = list.first { return (first.place, Array(list.dropFirst())) }
+        return nil
+    }
+
+    /// 경유지·목적지·출발지·키 상태가 바뀔 때만 다시 받는다.
+    private var previewKey: String {
+        let finalKey = destinationPlace.map { "\($0.latitude),\($0.longitude)" } ?? "nil"
+        let stopKeys = waypoints.map { "\($0.id.uuidString)@\($0.place.latitude),\($0.place.longitude)" }
+            .joined(separator: ";")
+        let originKey: String
+        if let origin = previewOriginInfo(waypoints: waypoints)?.place {
+            originKey = origin.name == "현재 위치" ? "현재" : "\(origin.latitude),\(origin.longitude)"
+        } else {
+            originKey = "none"
+        }
+        return "\(direction.rawValue)|\(finalKey)|\(stopKeys)|\(originKey)|\(model.kakaoKey.isEmpty ? "nokey" : "key")"
+    }
+
+    private func loadRoutePreview() async {
+        guard let final = destinationPlace else {
+            previewPolyline = []
+            previewWaypointPoints = []
+            previewSummary = nil
+            previewMessage = nil
+            previewLoading = false
+            return
+        }
+        guard !model.kakaoKey.isEmpty else {
+            previewPolyline = []
+            previewWaypointPoints = []
+            previewSummary = nil
+            previewMessage = "카카오 REST API 키를 넣으면 여기서 경로를 확인할 수 있어요"
+            previewLoading = false
+            return
+        }
+        guard let origin = previewOriginInfo(waypoints: waypoints) else {
+            previewPolyline = []
+            previewWaypointPoints = []
+            previewSummary = nil
+            previewMessage = "출발지를 확인할 수 없어 경로를 보여 주지 못했어요"
+            previewLoading = false
+            return
+        }
+        previewLoading = true
+        previewMessage = nil
+        let outcome = await KakaoRecommendedRoutePlanner.previewRoute(
+            origin: origin.place,
+            waypoints: origin.remaining.map(\.place),
+            destination: final, apiKey: model.kakaoKey)
+        guard !Task.isCancelled else { return }
+        previewLoading = false
+        switch outcome {
+        case .success(let route):
+            previewPolyline = route.polyline
+            previewWaypointPoints = origin.remaining.map {
+                CLLocationCoordinate2D(latitude: $0.place.latitude, longitude: $0.place.longitude)
+            }
+            let km = route.distanceMeters / 1000
+            let minutes = Int((route.durationSeconds / 60).rounded())
+            previewSummary = String(format: "%.1f km · %d분", km, minutes)
+        case .failed(let reason):
+            previewPolyline = []
+            previewWaypointPoints = []
+            previewSummary = nil
+            previewMessage = "경로를 불러오지 못했어요 · \(reason)"
         }
     }
 
@@ -3182,6 +3336,37 @@ enum KakaoRecommendedRoutePlanner {
         return diff
     }
 
+    /// 단순 경로 확인용 결과(0.7.19). 후보 비교·자동 경유지 없이 한 경로의 선과 요약만 담는다.
+    struct PreviewRoute {
+        var polyline: [CLLocationCoordinate2D]
+        var distanceMeters: Double
+        var durationSeconds: Double
+    }
+
+    /// 경로 확인 미리보기 결과. 실패 사유를 짧게 돌려주어 안내 문구에 쓴다.
+    enum PreviewOutcome {
+        case success(PreviewRoute)
+        case failed(reason: String)
+    }
+
+    /// 출발지→경유지→목적지의 단순 경로 확인용 카카오 추천 경로 한 건을 받는다(0.7.19).
+    /// 추천/최단 후보 비교나 자동 경유지 등록은 하지 않고 지도에 그릴 선과 거리·시간만 돌려준다.
+    static func previewRoute(origin: DestinationPlace, waypoints: [DestinationPlace],
+                             destination: DestinationPlace, apiKey: String) async -> PreviewOutcome {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return .failed(reason: "카카오 REST API 키 없음") }
+        let outcome = await fetch(originLat: origin.latitude, originLon: origin.longitude,
+                                  waypoints: waypoints, final: destination,
+                                  apiKey: key, priority: "RECOMMEND")
+        guard let route = outcome.route, !route.points.isEmpty else {
+            return .failed(reason: outcome.reason ?? "경로를 불러오지 못했어요")
+        }
+        return .success(PreviewRoute(
+            polyline: route.points.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
+            distanceMeters: route.distanceM,
+            durationSeconds: route.durationSec))
+    }
+
     /// 카카오 길찾기 1회 호출. 실패 사유를 버리지 않고 FetchOutcome으로 돌려준다.
     /// - 요청 파라미터: origin=경도,위도 / destination=경도,위도 / waypoints=경도,위도|... / priority=RECOMMEND|TIME.
     /// - HTTP 상태 코드를 확인하고, 카카오 result_code != 0 이면 오류 문구(result_msg)를 함께 남긴다.
@@ -3611,6 +3796,8 @@ struct RouteCompareMapView: UIViewRepresentable {
     var destination: CLLocationCoordinate2D
     /// KNSDK 초기화에 쓰는 카카오 네이티브 앱 키(설정에 입력한 값).
     var nativeAppKey: String = ""
+    /// 지도를 못 띄울 때 안내 문구의 둘째 줄(팝업 밖에서 재사용할 때 문맥에 맞게 바꾼다).
+    var unavailableHint: String? = nil
 
     /// 선택된 후보(없으면 첫 후보).
     var selected: RouteCandidateOverlay? {
@@ -3671,7 +3858,7 @@ struct RouteCompareMapView: UIViewRepresentable {
                 return
             }
             guard let sdk = KNSDK.sharedInstance() else {
-                showFallback(in: container, text: Self.genericFallbackText)
+                showFallback(in: container, text: genericFallbackText)
                 return
             }
             if KNMapIsInitialized(sdk) {
@@ -3691,7 +3878,7 @@ struct RouteCompareMapView: UIViewRepresentable {
                     scheduleRetry(for: container)
                     return
                 }
-                showFallback(in: container, text: Self.genericFallbackText)
+                showFallback(in: container, text: genericFallbackText)
                 return
             }
             let key = parent.nativeAppKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3706,7 +3893,7 @@ struct RouteCompareMapView: UIViewRepresentable {
                     scheduleRetry(for: container)
                     return
                 }
-                showFallback(in: container, text: Self.genericFallbackText)
+                showFallback(in: container, text: genericFallbackText)
                 return
             }
             initRequested = true
@@ -3717,7 +3904,8 @@ struct RouteCompareMapView: UIViewRepresentable {
                     self.initRequested = false
                     if let error {
                         let summary = Self.errorSummary(error)
-                        let text = "카카오 지도를 초기화하지 못했어요\n추천경로 정보는 아래에 그대로 보여요"
+                        let hint = self.parent.unavailableHint ?? "추천경로 정보는 아래에 그대로 보여요"
+                        let text = "카카오 지도를 초기화하지 못했어요\n" + hint
                             + (summary.isEmpty ? "" : "\n(\(summary))")
                         if let container {
                             self.showFallback(in: container, text: text)
@@ -3736,11 +3924,13 @@ struct RouteCompareMapView: UIViewRepresentable {
             }
             return
             #else
-            showFallback(in: container, text: Self.genericFallbackText)
+            showFallback(in: container, text: genericFallbackText)
             #endif
         }
 
-        private static let genericFallbackText = "카카오 지도를 표시할 수 없어요\n추천경로 정보는 아래에 그대로 보여요"
+        private var genericFallbackText: String {
+            "카카오 지도를 표시할 수 없어요\n" + (parent.unavailableHint ?? "추천경로 정보는 아래에 그대로 보여요")
+        }
         private static let missingKeyText = "설정에 카카오 네이티브 앱 키를 입력하면\n지도가 표시돼요"
 
         private func scheduleRetry(for container: UIView) {
@@ -3754,7 +3944,7 @@ struct RouteCompareMapView: UIViewRepresentable {
                     if self.retryCount < 24 {
                         self.scheduleRetry(for: container)
                     } else {
-                        self.showFallback(in: container, text: Self.genericFallbackText)
+                        self.showFallback(in: container, text: self.genericFallbackText)
                     }
                     return
                 }
