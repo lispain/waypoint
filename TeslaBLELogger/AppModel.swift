@@ -899,7 +899,8 @@ final class AppModel: ObservableObject {
         statusText = "키를 지웠습니다. 차량에서도 키를 삭제하고 다시 페어링하세요"
     }
 
-    private func appendLog(_ message: String) {
+    /// 다른 화면(추천경로 등)에서도 진단 로그 한 줄을 남길 수 있게 공개한다.
+    func appendLog(_ message: String) {
         logStore.add(message)
     }
 

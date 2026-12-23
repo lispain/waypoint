@@ -1355,6 +1355,7 @@ struct DestinationView: View {
             model.sendRoute(waypoints: manualWaypoints, final: finalStop,
                             purpose: .personal, autoSwitch: autoSwitch,
                             autoSwitchKm: autoSwitchKm)
+            model.appendLog("진단: 추천경로 건너뜀 · REST API 키 없음 · 자동 경유지 없이 전송")
             showRouteToast("카카오 키가 없어 자동 경유지 없이 보냈어요")
             return
         }
@@ -1362,6 +1363,7 @@ struct DestinationView: View {
             model.sendRoute(waypoints: manualWaypoints, final: finalStop,
                             purpose: .personal, autoSwitch: autoSwitch,
                             autoSwitchKm: autoSwitchKm)
+            model.appendLog("진단: 추천경로 건너뜀 · 현재 위치 없음 · 자동 경유지 없이 전송")
             showRouteToast("현재 위치가 없어 자동 경유지 없이 보냈어요")
             return
         }
@@ -1370,6 +1372,7 @@ struct DestinationView: View {
             model.sendRoute(waypoints: manualWaypoints, final: finalStop,
                             purpose: .personal, autoSwitch: autoSwitch,
                             autoSwitchKm: autoSwitchKm)
+            model.appendLog("진단: 추천경로 건너뜀 · 수동 경유지 5개 · 자동 경유지 없이 전송")
             showRouteToast("수동 경유지가 5개라 자동 경유지를 추가하지 못했어요")
             return
         }
@@ -1387,23 +1390,19 @@ struct DestinationView: View {
                     highwayAutoSwitchKm: highwaySwitchKm)
             }.value
             planningAutoRoute = false
+            model.appendLog("진단: 추천경로 \(result.diagnostic)")
             switch result {
             case .tooShort:
                 model.sendRoute(waypoints: manualWaypoints, final: finalStop,
                                 purpose: .personal, autoSwitch: autoSwitch,
                                 autoSwitchKm: autoSwitchKm)
                 showRouteToast("12km 미만이라 자동 경유지 없이 보냈어요")
-            case .failed:
-                model.sendRoute(waypoints: manualWaypoints, final: finalStop,
-                                purpose: .personal, autoSwitch: autoSwitch,
-                                autoSwitchKm: autoSwitchKm)
-                showRouteToast("추천경로 확인에 실패해 원래 목적지로 보냈어요")
+            case .failed(let reason, _):
+                // 실패해도 차로 자동 전송하지 않는다. 이유만 짧게 알려 주고 다시 시도하게 둔다.
+                showRouteToast("추천경로 확인 실패: \(reason)")
             case .planned(let plan):
                 guard !plan.options.isEmpty else {
-                    model.sendRoute(waypoints: manualWaypoints, final: finalStop,
-                                    purpose: .personal, autoSwitch: autoSwitch,
-                                    autoSwitchKm: autoSwitchKm)
-                    showRouteToast("추천경로 확인에 실패해 원래 목적지로 보냈어요")
+                    showRouteToast("추천경로 확인 실패: 경로 후보 없음")
                     return
                 }
                 // 바로 보내지 않고 추천경로를 지도 확인 팝업으로 보여 준다.
@@ -1443,7 +1442,8 @@ struct DestinationView: View {
                     .stroke(DriveTheme.stroke, lineWidth: 1))
                 .shadow(color: Color.black.opacity(0.35), radius: 10, y: 4)
                 .padding(.horizontal, 18)
-                .padding(.top, 6)
+                // '목적지' 큰 제목·설명(약 66pt)을 가리지 않도록 그 아래로 내린다.
+                .padding(.top, 70)
                 .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
@@ -2234,7 +2234,8 @@ struct CommuteRouteSheet: View {
 /// - 경유지를 넣은 경로의 도착 시간(소요시간)이 원래 경로보다 일정 이상
 ///   (3분 또는 5% 중 큰 값) 늦어지면 그 지점 조합을 버리고, 지점 1곳만으로 다시
 ///   검증한다. 거리 기준이 아니라 시간 기준이라, 막혀서 돌아가는 추천경로는 그대로 살린다.
-/// 검증까지 실패하면 자동 경유지 없이 원래 목적지만 보낸다(전송 자체는 막지 않는다).
+/// 검증까지 실패하면 nil로 버리지 않고 자동 경유지 없는 후보로 지도 확인 팝업을 띄운다.
+/// 길찾기 자체가 실패하면 이유를 담은 .failed를 돌려주고, 호출 쪽은 차로 자동 전송하지 않는다.
 enum KakaoRecommendedRoutePlanner {
     /// 팝업에서 비교·선택할 경로 후보 1개.
     struct RouteOption: Identifiable {
@@ -2271,6 +2272,8 @@ enum KakaoRecommendedRoutePlanner {
         /// 팝업이 처음 선택해 둘 후보 id(소요 시간이 더 짧은 쪽).
         var defaultOptionID: String
         var note: String
+        /// 진단 로그에 남길 한 줄 요약(후보별 자동 경유지 결과·검증 실패 이유).
+        var diagnostic: String = ""
     }
 
     /// plan() 결과. 건너뛴 이유를 호출 쪽 토스트로 보여 주기 위해 성공·12km 미만·실패를 나눈다.
@@ -2278,8 +2281,18 @@ enum KakaoRecommendedRoutePlanner {
         case planned(Plan)
         /// 전체 경로가 12km 미만이라 자동 경유지를 등록하지 않는다.
         case tooShort
-        /// 길찾기 실패 또는 자동 경유지 경로의 시간 검증 실패.
-        case failed
+        /// 길찾기 실패. `reason`은 토스트용 짧은 이유, `detail`은 진단 로그용 자세한 이유다.
+        /// 실패해도 호출 쪽은 차로 자동 전송하지 않고 이유만 알려 준다.
+        case failed(reason: String, detail: String)
+
+        /// 진단 로그(appendLog)에 남길 한 줄 요약.
+        var diagnostic: String {
+            switch self {
+            case .planned(let plan): return plan.diagnostic
+            case .tooShort: return "12km 미만 · 자동 경유지 없이 전송"
+            case .failed(_, let detail): return "실패 · \(detail)"
+            }
+        }
     }
 
     private struct RouteData {
@@ -2293,6 +2306,32 @@ enum KakaoRecommendedRoutePlanner {
         var guideAlongM: [Double]
         /// 구간 경계 누적 거리(수동 경유지 위치). 근처도 제외한다.
         var sectionBoundsM: [Double]
+    }
+
+    /// 길찾기 1회 결과. 실패 사유를 버리지 않고 호출 쪽까지 전달해 진단 로그·토스트에 쓴다.
+    private struct FetchOutcome {
+        var route: RouteData?
+        /// 토스트·한 줄 요약용 짧은 실패 이유(예: "네트워크 시간 초과", "카카오 결과 -2").
+        var reason: String?
+        /// 진단 로그용 자세한 실패 이유(예: "카카오 result_code -2 · 길찾기 결과를 찾을 수 없습니다").
+        var detail: String?
+        /// 네트워크 오류(시간 초과·연결 끊김 등)로 실패했는지. 남은 검증 시도를 일찍 접는 데 쓴다.
+        var network: Bool = false
+
+        static func ok(_ route: RouteData) -> FetchOutcome {
+            FetchOutcome(route: route, reason: nil, detail: nil)
+        }
+
+        static func fail(_ reason: String, detail: String? = nil, network: Bool = false) -> FetchOutcome {
+            FetchOutcome(route: nil, reason: reason, detail: detail ?? reason, network: network)
+        }
+    }
+
+    /// 후보 경로 1개를 처리한 결과. 초기 경로가 12km 이상이면 `option`은 항상 값이 있다.
+    private struct OptionOutcome {
+        var option: RouteOption?
+        /// 진단 로그용 한 줄 요약(자동 경유지 수 또는 검증 실패 이유).
+        var diagnostic: String
     }
 
     private static let minRouteM: Double = 12_000
@@ -2327,6 +2366,8 @@ enum KakaoRecommendedRoutePlanner {
     private static let comparisonSampleCount: Int = 250
     /// 후보별 도착 시간 검증 시도 최대 횟수(팝업 지연 방어).
     private static let maxValidationAttempts: Int = 3
+    /// 길찾기 요청 1회의 타임아웃(초). 운전 중 LTE가 잠깐 느려져도 끊기지 않게 10초 → 15초로 늘렸다.
+    private static let routeFetchTimeoutSec: TimeInterval = 15
     /// 두 후보가 "완벽히 동일한 경로"로 볼 최대 이격 거리(m)·거리 차(m)·시간 차(초).
     /// 세 조건을 모두 만족할 때만 후보를 RECOMMEND 1개로 합친다.
     private static let identicalMaxSepM: Double = 100
@@ -2342,14 +2383,17 @@ enum KakaoRecommendedRoutePlanner {
 
     /// 현재 위치에서 최종 목적지까지(수동 경유지 경유) 추천·최단 경로를 병렬로 받아
     /// 각 후보의 자동 경유지를 고른다.
-    /// 실패·부적합하면 이유를 담은 PlanResult를 돌려주고, 호출 쪽은 원래 경로 그대로 전송한다.
+    /// 길찾기 실패·부적합하면 이유를 담은 .failed를 돌려주고, 호출 쪽은 차로 자동 전송하지 않고
+    /// 이유만 알려 준다. 자동 경유지 추출·검증만 실패하면 경유지 없는 후보로 지도 확인 팝업을 띄운다.
     static func plan(originLat: Double, originLon: Double,
                      manualWaypoints: [StopDraft], final: StopDraft,
                      apiKey: String,
                      autoSwitchKm: Double = 2.0,
                      highwayAutoSwitchKm: Double = 5.0) async -> PlanResult {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return .failed }
+        guard !key.isEmpty else {
+            return .failed(reason: "REST API 키 없음", detail: "REST API 키 없음")
+        }
         let manualPlaces = manualWaypoints.map(\.place)
 
         // 초기 탐색: RECOMMEND(추천·큰길 우선)와 TIME(최단 시간)을 async let으로 병렬 호출한다.
@@ -2360,9 +2404,20 @@ enum KakaoRecommendedRoutePlanner {
         async let timeFetch = fetch(originLat: originLat, originLon: originLon,
                                     waypoints: manualPlaces, final: final.place,
                                     apiKey: key, priority: "TIME")
-        let recommendBase = await recommendFetch
-        let timeBase = await timeFetch
-        guard recommendBase != nil || timeBase != nil else { return .failed }
+        let recommendOutcome = await recommendFetch
+        let timeOutcome = await timeFetch
+        let recommendBase = recommendOutcome.route
+        let timeBase = timeOutcome.route
+        guard recommendBase != nil || timeBase != nil else {
+            let rShort = recommendOutcome.reason ?? "응답 없음"
+            let tShort = timeOutcome.reason ?? "응답 없음"
+            let reason = rShort == tShort
+                ? "초기 경로 실패 · \(rShort)"
+                : "초기 경로 실패 · 추천 \(rShort) / 최단 \(tShort)"
+            let detail = "초기 경로 2개 모두 실패 · RECOMMEND=\(recommendOutcome.detail ?? rShort)"
+                + " · TIME=\(timeOutcome.detail ?? tShort)"
+            return .failed(reason: reason, detail: detail)
+        }
         let longest = max(recommendBase?.distanceM ?? 0, timeBase?.distanceM ?? 0)
         guard longest >= minRouteM else { return .tooShort }
 
@@ -2390,14 +2445,30 @@ enum KakaoRecommendedRoutePlanner {
                                     highwayAutoSwitchKm: highwayAutoSwitchKm)
         let recommendOption = await recommendTask
         let timeOption = await timeTask
-        let built = [recommendOption, timeOption].compactMap { $0 }
-        guard !built.isEmpty else { return .failed }
+        let built = [recommendOption.option, timeOption.option].compactMap { $0 }
+
+        var notes: [String] = []
+        if recommendBase.map({ $0.distanceM >= minRouteM }) == true {
+            notes.append(recommendOption.diagnostic)
+        } else if recommendBase == nil {
+            notes.append("RECOMMEND 초기 실패(\(recommendOutcome.reason ?? "응답 없음"))")
+        }
+        if timeBase.map({ $0.distanceM >= minRouteM }) == true {
+            notes.append(timeOption.diagnostic)
+        } else if timeBase == nil {
+            notes.append("TIME 초기 실패(\(timeOutcome.reason ?? "응답 없음"))")
+        }
+
+        guard !built.isEmpty else {
+            return .failed(reason: "경로 후보 없음",
+                           detail: "초기 경로는 있으나 후보 구성 실패 · " + notes.joined(separator: " · "))
+        }
 
         // 두 후보를 성공한 만큼 그대로 보여 준다. 자동 경유지가 가까워도 합치지 않는다.
         // 다만 두 경로가 완벽히 동일할 때(최대 이격 100m 미만 · 거리 차 100m 이내 · 시간 차 30초 이내)만
         // RECOMMEND 1개로 합친다. 조금이라도 다르면 2개 모두 표시한다.
         var options = built
-        if let recommendBase, let timeBase, let recommended = recommendOption,
+        if let recommendBase, let timeBase, let recommended = recommendOption.option,
            maxSeparation(between: recommendBase, and: timeBase) < identicalMaxSepM,
            abs(recommendBase.distanceM - timeBase.distanceM) <= identicalDistanceToleranceM,
            abs(recommendBase.durationSec - timeBase.durationSec) <= identicalDurationToleranceSec {
@@ -2411,25 +2482,33 @@ enum KakaoRecommendedRoutePlanner {
         let planNote = maxAuto > 0
             ? "카카오 경로 후보 \(options.count)개 · 자동 경유지 \(maxAuto)곳 자동 등록"
             : "카카오 경로 후보 \(options.count)개 · 자동 경유지 없음"
+        let diagnostic = "후보 \(options.count)개 · " + notes.joined(separator: " · ")
         return .planned(Plan(options: options,
                              defaultOptionID: defaultID,
-                             note: planNote))
+                             note: planNote,
+                             diagnostic: diagnostic))
     }
 
-    /// 후보 경로 1개에서 자동 경유지(최대 2곳)를 뽑고, 자동 경유지를 끼운 경로를 다시 받아
+    /// 후보 경로 1개에서 자동 경유지(최대 4곳)를 뽑고, 자동 경유지를 끼운 경로를 다시 받아
     /// 도착 시간 증가를 검증한다. 성공하면 RouteOption을 돌려준다.
     /// - `other`가 있으면(두 후보가 1km 이상 갈라졌을 때) 다른 경로선과 400m 이상 떨어진
     ///   연속 갈라진 구간(segment)에서만 안전한 지점을 고른다. 갈라진 구간에 지점을 못 찾으면
     ///   합쳐진 구간(위치 비율 50%)으로 대체하지 않고, 자동 경유지 없이 안내 문구만 남긴다.
     /// - 후보별 도착 시간 검증 시도는 최대 3회로 캡을 걸어 팝업 로딩 지연을 막는다.
+    /// - 자동 경유지 추출·검증이 모두 실패해도 초기 경로(12km 이상)를 받았으면 nil로 버리지 않고
+    ///   자동 경유지 없는 RouteOption을 돌려줘 지도 확인 팝업을 띄운다(차로 자동 전송하지 않는다).
     private static func option(for base: RouteData?, priority: String,
                                other: RouteData?,
                                originLat: Double, originLon: Double,
                                manualWaypoints: [StopDraft], final: StopDraft,
                                apiKey: String,
                                autoSwitchKm: Double,
-                               highwayAutoSwitchKm: Double) async -> RouteOption? {
-        guard let base, base.distanceM >= minRouteM else { return nil }
+                               highwayAutoSwitchKm: Double) async -> OptionOutcome {
+        guard let base else { return OptionOutcome(option: nil, diagnostic: "\(priority) 초기 경로 없음") }
+        guard base.distanceM >= minRouteM else {
+            return OptionOutcome(option: nil,
+                                 diagnostic: "\(priority) 12km 미만(\(String(format: "%.1fkm", base.distanceM / 1000)))")
+        }
         let wanted = base.distanceM >= twoPointRouteM ? 2 : 1
         let timeBudget = max(180.0, base.durationSec * 0.05)
         let slots = max(0, 5 - manualWaypoints.count)
@@ -2438,6 +2517,7 @@ enum KakaoRecommendedRoutePlanner {
 
         // 시도할 자동 경유지 지점 조합 목록. 위에서부터 순서대로 시간 검증한다(최대 maxValidationAttempts회).
         var candidateSets: [[AutoWaypointCandidate]] = []
+        var candidateNote = ""
 
         if let other {
             // 1. 두 후보가 1km 이상 갈라짐: 연속 갈라진 구간(400m+)에서만 고른다.
@@ -2447,21 +2527,13 @@ enum KakaoRecommendedRoutePlanner {
                                                    context: context)
             if candidateSets.isEmpty {
                 // 갈라진 구간에 안전 지점이 끝까지 없음: 헛핀 없이 목적지만 전송한다(전송은 막지 않는다).
-                return RouteOption(
-                    id: priority,
-                    label: priority == "RECOMMEND" ? "추천 (큰길 우선)" : "최단 시간",
-                    distanceMeters: base.distanceM,
-                    durationSeconds: base.durationSec,
-                    polyline: base.points.map {
-                        CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)
-                    },
-                    autoWaypoints: [],
-                    mergedWaypoints: manualWaypoints,
-                    switchKm: autoSwitchKm,
-                    usesHighwayWaypoint: false,
-                    autoSwitchHint: "",
-                    autoWaypointNote: "갈라진 구간에 안전 지점 없음 · 목적지만 전송")
+                return OptionOutcome(
+                    option: plainOption(base: base, priority: priority,
+                                        manualWaypoints: manualWaypoints, autoSwitchKm: autoSwitchKm,
+                                        note: "갈라진 구간에 안전 지점 없음 · 목적지만 전송"),
+                    diagnostic: "\(priority) 갈라진 구간에 안전 지점 없음 · 목적지만 전송 팝업")
             }
+            candidateNote = "갈라진 구간 후보 \(candidateSets.first?.count ?? 0)곳"
         } else {
             // 2. 두 후보가 1km 미만으로 비슷함: 기존 위치 비율(fractionSets) 방식 그대로 뽑는다.
             //    시간 검증에 걸리면 다음 조합으로 넘어간다.
@@ -2490,20 +2562,39 @@ enum KakaoRecommendedRoutePlanner {
                 chosen.sort { $0.alongM < $1.alongM }
                 candidateSets.append(chosen)
             }
+            candidateNote = "위치 비율 후보 \(candidateSets.count)세트"
         }
-        guard !candidateSets.isEmpty else { return nil }
+        guard !candidateSets.isEmpty else {
+            // 자동 경유지 후보를 하나도 못 찾아도 초기 경로는 정상이다.
+            // nil로 버리지 않고 경유지 없는 확인 팝업을 띄운다.
+            return OptionOutcome(
+                option: plainOption(base: base, priority: priority,
+                                    manualWaypoints: manualWaypoints, autoSwitchKm: autoSwitchKm,
+                                    note: "안전한 경유지 검증 실패 · 목적지만 전송"),
+                diagnostic: "\(priority) 자동 경유지 후보 0개(\(candidateNote)) · 목적지만 전송 팝업")
+        }
 
         var attempts = 0
+        var failureNotes: [String] = []
         for chosen in candidateSets {
             guard attempts < maxValidationAttempts else { break }
             attempts += 1
             // 자동 경유지를 끼운 전체 순서로 다시 길찾기를 받아 시간 증가를 검증한다.
             let merged = mergedPlaces(manual: manualWaypoints, auto: chosen, base: base)
-            guard let check = await fetch(originLat: originLat, originLon: originLon,
-                                          waypoints: merged.places, final: final.place,
-                                          apiKey: apiKey, priority: priority)
-            else { continue }
-            guard check.durationSec <= base.durationSec + timeBudget else { continue }
+            let check = await fetch(originLat: originLat, originLon: originLon,
+                                    waypoints: merged.places, final: final.place,
+                                    apiKey: apiKey, priority: priority)
+            guard let checkRoute = check.route else {
+                failureNotes.append("\(chosen.count)곳 재경로 실패(\(check.reason ?? "응답 없음"))")
+                // 네트워크가 끊긴 채 남은 검증을 반복하면 기다리기만 하므로 바로 팝업으로 넘어간다.
+                if check.network { break }
+                continue
+            }
+            guard checkRoute.durationSec <= base.durationSec + timeBudget else {
+                let over = checkRoute.durationSec - base.durationSec
+                failureNotes.append("\(chosen.count)곳 시간 예산 초과(+\(Int(over.rounded()))초 > \(Int(timeBudget))초)")
+                continue
+            }
 
             // 자동 경유지는 수동 경유지와 합쳐 5개를 넘지 않도록 남은 자리만큼만 넣는다.
             // 수동 경유지가 4개면 자동 경유지는 최대 1개만 들어간다.
@@ -2514,6 +2605,7 @@ enum KakaoRecommendedRoutePlanner {
                     roadAddress: item.road, lotAddress: "",
                     latitude: item.lat, longitude: item.lon))
                 stop.isAutoRouteWaypoint = true
+                stop.setBusiness(false)
                 let candidate: AutoWaypointCandidate = offset < chosen.count ? chosen[offset] : chosen[chosen.count - 1]
                 rawInsertions.append((index: item.index, order: offset, stop: stop,
                                       switchKm: candidate.switchKm, highway: candidate.highway))
@@ -2523,12 +2615,19 @@ enum KakaoRecommendedRoutePlanner {
             }
             let insertions = Array(sortedInsertions.prefix(slots))
             var mergedWaypoints = manualWaypoints
-            for item in insertions.sorted(by: { $0.index > $1.index }) {
+            // 뒤쪽 삽입부터 넣어야 앞쪽 인덱스가 밀리지 않는다.
+            // 같은 삽입 위치에 여러 곳이면 늦은 순서(order 큰 쪽)부터 넣어야 경로 순서가 뒤집히지 않는다(0.7.178).
+            for item in insertions.sorted(by: { lhs, rhs in
+                lhs.index != rhs.index ? lhs.index > rhs.index : lhs.order > rhs.order
+            }) {
                 mergedWaypoints.insert(item.stop, at: min(item.index, mergedWaypoints.count))
             }
             mergedWaypoints = Array(mergedWaypoints.prefix(5))
             let autoWaypoints = mergedWaypoints.filter { $0.isAutoRouteWaypoint == true }
-            guard !autoWaypoints.isEmpty else { continue }
+            guard !autoWaypoints.isEmpty else {
+                failureNotes.append("\(chosen.count)곳 경유지 삽입 실패")
+                continue
+            }
 
             // 경유지별로 실제 적용되는 전환 거리를 따로 잡는다(혼합 도로 방어).
             var switchKmByID: [UUID: Double] = [:]
@@ -2545,12 +2644,12 @@ enum KakaoRecommendedRoutePlanner {
             let autoKms = autoWaypoints.map { switchKmByID[$0.id] ?? autoSwitchKm }
             let autoHighways = autoWaypoints.map { highwayByID[$0.id] ?? isHighwayRoad($0.place.roadAddress) }
             let hint = switchHint(kms: autoKms, highways: autoHighways)
-            return RouteOption(
+            let builtOption = RouteOption(
                 id: priority,
                 label: priority == "RECOMMEND" ? "추천 (큰길 우선)" : "최단 시간",
-                distanceMeters: check.distanceM,
-                durationSeconds: check.durationSec,
-                polyline: check.points.map {
+                distanceMeters: checkRoute.distanceM,
+                durationSeconds: checkRoute.durationSec,
+                polyline: checkRoute.points.map {
                     CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)
                 },
                 autoWaypoints: autoWaypoints,
@@ -2559,8 +2658,42 @@ enum KakaoRecommendedRoutePlanner {
                 usesHighwayWaypoint: autoHighways.contains(true),
                 autoSwitchHint: hint,
                 perStopSwitchKm: perStopSwitchKm)
+            let km = String(format: "%.1fkm", checkRoute.distanceM / 1000)
+            let minutes = Int((checkRoute.durationSec / 60).rounded())
+            return OptionOutcome(
+                option: builtOption,
+                diagnostic: "\(priority) 자동 경유지 \(autoWaypoints.count)곳(\(km) · \(minutes)분 · \(hint))")
         }
-        return nil
+
+        // 초기 경로는 정상 수신(12km 이상)했는데 자동 경유지 검증만 모두 실패한 경우.
+        // nil → .failed로 버리지 않고, 자동 경유지 없는 후보로 지도 확인 팝업을 띄운다.
+        let failureDetail = failureNotes.isEmpty ? "후보 0개" : failureNotes.joined(separator: " / ")
+        let diagnostic = "\(priority) 자동 경유지 검증 실패(시도 \(attempts)회 · \(candidateNote) · \(failureDetail)) · 목적지만 전송 팝업"
+        return OptionOutcome(
+            option: plainOption(base: base, priority: priority,
+                                manualWaypoints: manualWaypoints, autoSwitchKm: autoSwitchKm,
+                                note: "안전한 경유지 검증 실패 · 목적지만 전송"),
+            diagnostic: diagnostic)
+    }
+
+    /// 자동 경유지를 넣지 못했을 때 보여 줄 후보(초기 카카오 경로선 그대로, 경유지는 수동 경유지만).
+    private static func plainOption(base: RouteData, priority: String,
+                                    manualWaypoints: [StopDraft], autoSwitchKm: Double,
+                                    note: String) -> RouteOption {
+        RouteOption(
+            id: priority,
+            label: priority == "RECOMMEND" ? "추천 (큰길 우선)" : "최단 시간",
+            distanceMeters: base.distanceM,
+            durationSeconds: base.durationSec,
+            polyline: base.points.map {
+                CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)
+            },
+            autoWaypoints: [],
+            mergedWaypoints: manualWaypoints,
+            switchKm: autoSwitchKm,
+            usesHighwayWaypoint: false,
+            autoSwitchHint: "",
+            autoWaypointNote: note)
     }
 
     /// 수동 경유지 구간 경계를 기준으로 자동 경유지가 들어갈 삽입 위치를 정한다.
@@ -2568,19 +2701,24 @@ enum KakaoRecommendedRoutePlanner {
                                      auto: [AutoWaypointCandidate],
                                      base: RouteData)
         -> (places: [DestinationPlace],
-            insertions: [(index: Int, lat: Double, lon: Double, road: String)]) {
+            insertions: [(index: Int, order: Int, lat: Double, lon: Double, road: String)]) {
         // sectionBoundsM[i]는 i번째 수동 경유지까지의 누적 거리다.
-        var insertions: [(index: Int, lat: Double, lon: Double, road: String)] = []
-        for point in auto {
+        var insertions: [(index: Int, order: Int, lat: Double, lon: Double, road: String)] = []
+        for (order, point) in auto.enumerated() {
             var index = manual.count
             for (i, bound) in base.sectionBoundsM.enumerated() where point.alongM < bound {
                 index = i; break
             }
-            insertions.append((index: index, lat: point.lat, lon: point.lon, road: point.road))
+            insertions.append((index: index, order: order, lat: point.lat, lon: point.lon, road: point.road))
         }
         var places = manual.map(\.place)
         // 뒤쪽 삽입부터 넣어야 앞쪽 인덱스가 밀리지 않는다.
-        for item in insertions.sorted(by: { $0.index > $1.index }) {
+        // 같은 삽입 위치(수동 경유지가 없으면 전부 끝 자리)에 여러 곳이면 늦은 순서(order 큰 쪽)부터
+        // 넣어야 경로 순서가 뒤집히지 않는다. 예전에는 같은 index 정렬이 임의 순서라 경유지 순서가
+        // 거꾸로 들어가 검증 재경로가 크게 우회했다(장거리 다중 경유지 검증 실패 원인, 0.7.178).
+        for item in insertions.sorted(by: { lhs, rhs in
+            lhs.index != rhs.index ? lhs.index > rhs.index : lhs.order > rhs.order
+        }) {
             places.insert(DestinationPlace(name: "추천경로 경유지", roadAddress: item.road,
                                            lotAddress: "", latitude: item.lat, longitude: item.lon),
                           at: min(item.index, places.count))
@@ -2974,9 +3112,17 @@ enum KakaoRecommendedRoutePlanner {
         return diff
     }
 
+    /// 카카오 길찾기 1회 호출. 실패 사유를 버리지 않고 FetchOutcome으로 돌려준다.
+    /// - 요청 파라미터: origin=경도,위도 / destination=경도,위도 / waypoints=경도,위도|... / priority=RECOMMEND|TIME.
+    /// - HTTP 상태 코드를 확인하고, 카카오 result_code != 0 이면 오류 문구(result_msg)를 함께 남긴다.
+    /// - 시간 초과는 이미 충분히 기다렸으므로 다시 보내지 않고, 그 밖의 연결 오류만 0.3초 뒤 한 번 재시도한다.
     private static func fetch(originLat: Double, originLon: Double,
                               waypoints: [DestinationPlace], final: DestinationPlace,
-                              apiKey: String, priority: String = "RECOMMEND") async -> RouteData? {
+                              apiKey: String, priority: String = "RECOMMEND") async -> FetchOutcome {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            return FetchOutcome.fail("REST API 키 없음")
+        }
         var components = URLComponents(string: "https://apis-navi.kakaomobility.com/v1/directions")!
         var items = [
             URLQueryItem(name: "origin", value: "\(originLon),\(originLat)"),
@@ -2990,16 +3136,75 @@ enum KakaoRecommendedRoutePlanner {
                 value: waypoints.map { "\($0.longitude),\($0.latitude)" }.joined(separator: "|")))
         }
         components.queryItems = items
-        guard let url = components.url else { return nil }
+        guard let url = components.url else {
+            return FetchOutcome.fail("요청 주소 생성 실패")
+        }
         var request = URLRequest(url: url)
-        request.setValue("KakaoAK \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.timeoutInterval = 10
-        guard let (data, _) = try? await URLSession.shared.data(for: request),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let route = (json["routes"] as? [[String: Any]])?.first,
-              (route["result_code"] as? Int) == 0,
-              let summary = route["summary"] as? [String: Any],
-              let sections = route["sections"] as? [[String: Any]] else { return nil }
+        request.setValue("KakaoAK \(key)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = routeFetchTimeoutSec
+
+        var data: Data?
+        var failureReason = "네트워크 오류"
+        var failureDetail = "네트워크 오류"
+        for attempt in 0..<2 {
+            do {
+                let (body, response) = try await URLSession.shared.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200..<300).contains(status) else {
+                    // HTTP 오류는 재시도하지 않는다. 본문에 카카오 오류 문구가 있으면 붙인다.
+                    let message = kakaoErrorMessage(in: body)
+                    return FetchOutcome.fail("HTTP \(status)",
+                                             detail: "HTTP \(status)\(message.isEmpty ? "" : " · \(message)")")
+                }
+                data = body
+                break
+            } catch {
+                let urlError = error as? URLError
+                let code = urlError?.code
+                let shortReason: String
+                switch code {
+                case .some(.timedOut): shortReason = "네트워크 시간 초과"
+                case .some(.notConnectedToInternet): shortReason = "인터넷 연결 없음"
+                case .some(.networkConnectionLost): shortReason = "네트워크 끊김"
+                case .some(.cannotConnectToHost), .some(.cannotFindHost), .some(.dnsLookupFailed):
+                    shortReason = "서버 연결 실패"
+                default: shortReason = "네트워크 오류(\(code?.rawValue ?? -1))"
+                }
+                let detail = "\(shortReason) · \(error.localizedDescription)(URLError \(code?.rawValue ?? -1))"
+                if code == .cancelled {
+                    return FetchOutcome.fail("요청 취소", detail: detail, network: true)
+                }
+                let retried = attempt > 0
+                failureReason = retried ? shortReason + " · 재시도 후 실패" : shortReason
+                failureDetail = retried ? detail + " · 재시도 후 실패" : detail
+                if attempt == 0 && code != .timedOut {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    continue
+                }
+                break
+            }
+        }
+        guard let data else {
+            return FetchOutcome.fail(failureReason, detail: failureDetail, network: true)
+        }
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return FetchOutcome.fail("응답 해석 실패", detail: "응답 해석 실패(\(data.count)B)")
+        }
+        guard let routes = json["routes"] as? [[String: Any]], let route = routes.first else {
+            let message = kakaoErrorMessage(in: data)
+            return FetchOutcome.fail("카카오 경로 응답 없음",
+                                     detail: "카카오 경로 응답 없음\(message.isEmpty ? "" : " · \(message)")")
+        }
+        let resultCode = (route["result_code"] as? NSNumber)?.intValue ?? -1
+        guard resultCode == 0 else {
+            let message = (route["result_msg"] as? String) ?? kakaoErrorMessage(in: data)
+            return FetchOutcome.fail("카카오 결과 \(resultCode)",
+                                     detail: "카카오 result_code \(resultCode)\(message.isEmpty ? "" : " · \(message)")")
+        }
+        guard let summary = route["summary"] as? [String: Any],
+              let sections = route["sections"] as? [[String: Any]] else {
+            return FetchOutcome.fail("카카오 경로 본문 없음")
+        }
 
         var points: [(lat: Double, lon: Double, alongM: Double)] = []
         var roads: [(name: String, startM: Double, endM: Double)] = []
@@ -3044,11 +3249,26 @@ enum KakaoRecommendedRoutePlanner {
                 sectionBoundsM.append(running)
             }
         }
-        guard points.count > 2 else { return nil }
-        return RouteData(distanceM: (summary["distance"] as? NSNumber)?.doubleValue ?? running,
-                         durationSec: (summary["duration"] as? NSNumber)?.doubleValue ?? 0,
-                         points: points, roads: roads,
-                         guideAlongM: guideAlongM, sectionBoundsM: sectionBoundsM)
+        guard points.count > 2 else {
+            return FetchOutcome.fail("카카오 경로 좌표 부족", detail: "카카오 경로 좌표 부족(\(points.count)점)")
+        }
+        let routeData = RouteData(distanceM: (summary["distance"] as? NSNumber)?.doubleValue ?? running,
+                                  durationSec: (summary["duration"] as? NSNumber)?.doubleValue ?? 0,
+                                  points: points, roads: roads,
+                                  guideAlongM: guideAlongM, sectionBoundsM: sectionBoundsM)
+        return FetchOutcome.ok(routeData)
+    }
+
+    /// 카카오 오류 응답 본문에서 짧은 오류 문구를 꺼낸다(msg · message · error.message).
+    private static func kakaoErrorMessage(in data: Data) -> String {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return "" }
+        if let msg = json["msg"] as? String, !msg.isEmpty { return msg }
+        if let message = json["message"] as? String, !message.isEmpty { return message }
+        if let error = json["error"] as? [String: Any], let message = error["message"] as? String,
+           !message.isEmpty {
+            return message
+        }
+        return ""
     }
 }
 
@@ -3148,7 +3368,9 @@ struct RouteCompareSheet: View {
                 }
                 Text(pending.options.count > 1
                      ? "파란 선은 선택한 카카오 경로이고 연보라 선은 다른 후보입니다. 테슬라가 잡은 길이 아니며, 경유지 때문에 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다."
-                     : "파란 선은 자동 경유지를 넣은 카카오 추천경로입니다. 테슬라가 잡은 길이 아니며, 경유지 때문에 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다.")
+                     : (selectedOption.autoWaypoints.isEmpty
+                        ? "파란 선은 카카오 추천경로입니다(자동 경유지 없음 · 목적지만 전송). 테슬라가 잡은 길이 아니며, 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다."
+                        : "파란 선은 자동 경유지를 넣은 카카오 추천경로입니다. 테슬라가 잡은 길이 아니며, 경유지 때문에 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다."))
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
