@@ -173,7 +173,11 @@ final class AppModel: ObservableObject {
         let state = PersistedRoute(stops: routeStops, index: routeIndex,
                                    purpose: routePurpose, autoSwitch: routeAutoSwitch,
                                    autoSwitchKm: routeAutoSwitchMeters / 1000,
-                                   autoSwitchKmPerStop: routeAutoSwitchMetersPerStop.map { list in list.map { $0 / 1000 } },
+                                   autoSwitchKmPerStop: routeAutoSwitchMetersPerStop.map { list -> [Double] in
+                                       var kmList: [Double] = []
+                                       for meters in list { kmList.append(meters / 1000) }
+                                       return kmList
+                                   },
                                    groupId: routeGroupId, currentSent: routeCurrentSent,
                                    savedAt: Date())
         if let data = try? JSONEncoder().encode(state) {
@@ -548,8 +552,12 @@ final class AppModel: ObservableObject {
         // 출퇴근 즐겨찾기는 1~5km(0.7.154), 목적지 화면 슬라이더는 2~10km라서 하한을 1km로 둔다.
         routeAutoSwitchMeters = min(max(autoSwitchKm, 1), 10) * 1000
         // 경유지별로 다른 자동 전환 거리가 오면 정차지 순서대로 저장한다(혼합 도로 방어).
-        routeAutoSwitchMetersPerStop = autoSwitchKmPerStop?.map { list in
-            list.map { km in min(max(km, 1), 10) * 1000 }
+        if let list = autoSwitchKmPerStop {
+            var metersList: [Double] = []
+            for km in list { metersList.append(min(max(km, 1), 10) * 1000) }
+            routeAutoSwitchMetersPerStop = metersList
+        } else {
+            routeAutoSwitchMetersPerStop = nil
         }
         routeGroupId = UUID()
         routeCurrentSent = false

@@ -2507,19 +2507,21 @@ enum KakaoRecommendedRoutePlanner {
 
             // 자동 경유지는 수동 경유지와 합쳐 5개를 넘지 않도록 남은 자리만큼만 넣는다.
             // 수동 경유지가 4개면 자동 경유지는 최대 1개만 들어간다.
-            let rawInsertions = merged.insertions.enumerated().map { offset, item -> (index: Int, order: Int, stop: StopDraft, switchKm: Double, highway: Bool) in
+            var rawInsertions: [(index: Int, order: Int, stop: StopDraft, switchKm: Double, highway: Bool)] = []
+            for (offset, item) in merged.insertions.enumerated() {
                 var stop = StopDraft(place: DestinationPlace(
                     name: "추천경로 경유지 \(offset + 1)",
                     roadAddress: item.road, lotAddress: "",
                     latitude: item.lat, longitude: item.lon))
                 stop.isAutoRouteWaypoint = true
-                let candidate = offset < chosen.count ? chosen[offset] : chosen[chosen.count - 1]
-                return (index: item.index, order: offset, stop: stop,
-                        switchKm: candidate.switchKm, highway: candidate.highway)
+                let candidate: AutoWaypointCandidate = offset < chosen.count ? chosen[offset] : chosen[chosen.count - 1]
+                rawInsertions.append((index: item.index, order: offset, stop: stop,
+                                      switchKm: candidate.switchKm, highway: candidate.highway))
             }
-            let insertions = Array(rawInsertions.sorted {
-                $0.index != $1.index ? $0.index < $1.index : $0.order < $1.order
-            }.prefix(slots))
+            let sortedInsertions = rawInsertions.sorted { lhs, rhs in
+                lhs.index != rhs.index ? lhs.index < rhs.index : lhs.order < rhs.order
+            }
+            let insertions = Array(sortedInsertions.prefix(slots))
             var mergedWaypoints = manualWaypoints
             for item in insertions.sorted(by: { $0.index > $1.index }) {
                 mergedWaypoints.insert(item.stop, at: min(item.index, mergedWaypoints.count))
@@ -2563,7 +2565,7 @@ enum KakaoRecommendedRoutePlanner {
 
     /// 수동 경유지 구간 경계를 기준으로 자동 경유지가 들어갈 삽입 위치를 정한다.
     private static func mergedPlaces(manual: [StopDraft],
-                                     auto: [(alongM: Double, lat: Double, lon: Double, road: String)],
+                                     auto: [AutoWaypointCandidate],
                                      base: RouteData)
         -> (places: [DestinationPlace],
             insertions: [(index: Int, lat: Double, lon: Double, road: String)]) {
