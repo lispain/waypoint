@@ -1373,12 +1373,18 @@ struct DestinationView: View {
             return
         }
         planningAutoRoute = true
+        // 카카오 길찾기 응답 파싱·거리 계산은 메인 스레드를 막지 않도록 백그라운드에서 돌린다.
+        let routeApiKey = model.kakaoKey
+        let generalSwitchKm = clampedAutoSwitchKm
+        let highwaySwitchKm = clampedHighwayAutoSwitchKm
         Task { @MainActor in
-            let result = await KakaoRecommendedRoutePlanner.plan(
-                originLat: origin.coordinate.latitude, originLon: origin.coordinate.longitude,
-                manualWaypoints: manualWaypoints, final: finalStop, apiKey: model.kakaoKey,
-                autoSwitchKm: clampedAutoSwitchKm,
-                highwayAutoSwitchKm: clampedHighwayAutoSwitchKm)
+            let result = await Task.detached(priority: .userInitiated) {
+                await KakaoRecommendedRoutePlanner.plan(
+                    originLat: origin.coordinate.latitude, originLon: origin.coordinate.longitude,
+                    manualWaypoints: manualWaypoints, final: finalStop, apiKey: routeApiKey,
+                    autoSwitchKm: generalSwitchKm,
+                    highwayAutoSwitchKm: highwaySwitchKm)
+            }.value
             planningAutoRoute = false
             switch result {
             case .tooShort:
@@ -3013,12 +3019,20 @@ struct RouteCompareMapView: UIViewRepresentable {
 
             let selected = parent.selected
             let selectedID = selected?.id ?? ""
+
+            // 후보별 KATEC 좌표는 한 번만 변환해 두고, 맞춤 범위는 후보 경로 전체와 목적지로만
+            // 잡는다. 핀(주황·파란 점)은 범위에서 빼서 선택을 바꿔도 지도가 튀지 않게 한다.
+            var pointsByID: [String: [FloatPoint]] = [:]
             var boundsPoints: [FloatPoint] = []
+            for candidate in parent.candidates {
+                let points = candidate.points.map { katecPoint(sdk, $0) }
+                pointsByID[candidate.id] = points
+                boundsPoints.append(contentsOf: points)
+            }
 
             // 비선택 후보: 옅은 회색·얇은 실선·낮은 zIndex로 먼저 그린다.
             for candidate in parent.candidates where candidate.id != selectedID {
-                let points = candidate.points.map { katecPoint(sdk, $0) }
-                boundsPoints.append(contentsOf: points)
+                let points = pointsByID[candidate.id] ?? []
                 guard points.count > 1 else { continue }
                 let line = KNMapCreatePolyline()
                 for point in points {
@@ -3032,9 +3046,7 @@ struct RouteCompareMapView: UIViewRepresentable {
 
             // 선택한 후보: 선명한 파란 실선·두꺼운 선·높은 zIndex.
             if let selected {
-                let routePoints = selected.points.map { katecPoint(sdk, $0) }
-                boundsPoints.append(contentsOf: routePoints)
-
+                let routePoints = pointsByID[selected.id] ?? []
                 if routePoints.count > 1 {
                     let line = KNMapCreatePolyline()
                     for point in routePoints {
@@ -3047,9 +3059,7 @@ struct RouteCompareMapView: UIViewRepresentable {
                 }
 
                 // 출발지 점(파랑 원). 선택 경로 첫 좌표를 출발지로 표시한다.
-                if let startCoordinate = selected.points.first {
-                    let startPoint = katecPoint(sdk, startCoordinate)
-                    boundsPoints.append(startPoint)
+                if let startPoint = routePoints.first {
                     let startMarker = KNMapCreateMarker(startPoint)
                     startMarker.icon = Self.startIcon()
                     startMarker.priority = 19
@@ -3059,7 +3069,6 @@ struct RouteCompareMapView: UIViewRepresentable {
                 // 주황 핀: 선택한 경로의 자동 경유지.
                 for (index, coordinate) in selected.autoWaypoints.enumerated() {
                     let point = katecPoint(sdk, coordinate)
-                    boundsPoints.append(point)
                     let marker = KNMapCreateMarker(point)
                     marker.icon = Self.waypointIcon()
                     marker.tag = index + 1
