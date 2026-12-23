@@ -17,3 +17,57 @@ static inline DoublePoint KNConvertKATECToWGS84(KNSDK *sdk, SInt32 x, SInt32 y) 
     return [sdk convertKATECToWGS84WithX:x y:y];
 }
 
+
+/// WGS84 → KATEC 좌표 변환. 추천경로 확인 팝업 지도(KNMapView)용.
+static inline IntPoint KNConvertWGS84ToKATEC(KNSDK *sdk, double longitude, double latitude) {
+    return [sdk convertWGS84ToKATECWithLongitude:longitude latitude:latitude];
+}
+
+/// KNSDK 지도(KNMapView) 래퍼.
+/// Swift 임포터가 ObjC 메서드 이름을 어떤 형태로 가져오는지에 기대지 않게
+/// 모두 Bridging Header에서 직접 호출한다.
+static inline BOOL KNMapIsInitialized(KNSDK *sdk) {
+    return sdk.initSt == KNSDKInitState_Initialized;
+}
+
+static inline KNMapView * _Nullable KNMapCreateView(KNSDK *sdk, CGRect frame) {
+    return [sdk makeMapViewWithFrame:frame];
+}
+
+static inline KNMapTheme * _Nonnull KNMapNightTheme(void) {
+    return [KNMapTheme driveNight];
+}
+
+static inline KNMapPolyline * _Nonnull KNMapCreatePolyline(void) {
+    return [KNMapPolyline polyline];
+}
+
+static inline void KNMapPolylineAddPoint(KNMapPolyline *line, FloatPoint point) {
+    [line addPoint:point];
+}
+
+static inline void KNMapAddPolyline(KNMapView *map, KNMapPolyline *line) {
+    [map addPolyline:line];
+}
+
+static inline KNMapMarker * _Nonnull KNMapCreateMarker(FloatPoint point) {
+    KNMapMarker *marker = [KNMapMarker marker];
+    marker.coordinate = point;
+    return marker;
+}
+
+static inline void KNMapAddMarker(KNMapView *map, KNMapMarker *marker) {
+    [map addMarker:marker];
+}
+
+static inline void KNMapClearOverlays(KNMapView *map) {
+    [map removePolylinesAll];
+    [map removeMarkersAll];
+}
+
+/// 지도 화면을 min~max KATEC 영역에 맞춘다.
+static inline void KNMapFitRegion(KNMapView *map, FloatPoint minPoint, FloatPoint maxPoint) {
+    KNMapCoordinateRegion *region = [KNMapCoordinateRegion regionWithMin:minPoint max:maxPoint];
+    KNMapCameraUpdate *update = [KNMapCameraUpdate fitToRegion:region];
+    [map moveCamera:update withUserLocation:NO];
+}
