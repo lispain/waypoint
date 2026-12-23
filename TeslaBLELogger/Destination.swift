@@ -2219,8 +2219,8 @@ struct CommuteRouteSheet: View {
 
 // MARK: - 카카오 추천경로 경유지 자동 등록 (추천·최단 시간 동시 비교)
 
-/// 카카오내비 경로 후보(RECOMMEND 추천·큰길 우선, TIME 최단 시간)를 받아 중간 지점 1~2곳을
-/// 경유지로 자동 등록한다. 두 후보를 함께 만들어 지도 팝업에서 비교·선택하게 한다.
+/// 카카오내비 경로 후보(RECOMMEND 추천·큰길 우선, TIME 최단 시간)를 받아 중간 지점을
+/// 경유지로 자동 등록한다(갈라진 구간 수에 따라 최대 4곳). 두 후보를 함께 만들어 지도 팝업에서 비교·선택하게 한다.
 /// 차가 최종 목적지만 보고 원치 않는 경로로 가는 것을 막으려는 선택 옵션이다.
 /// 부작용 방지 규칙:
 /// - 전체 경로가 12km 미만이면 등록하지 않는다(가까운 목적지에서는 경유지가 방해).
@@ -2247,7 +2247,8 @@ enum KakaoRecommendedRoutePlanner {
         var durationSeconds: Double
         /// 경로선 전체 좌표.
         var polyline: [CLLocationCoordinate2D]
-        /// 실제로 경유지에 들어간 자동 경유지(수동 경유지 자리를 뺀 나머지, 최대 2곳).
+        /// 실제로 경유지에 들어간 자동 경유지(수동 경유지 자리를 뺀 나머지, 최대 4곳).
+        /// 갈라진 구간 수에 따라 개수가 늘어난다.
         var autoWaypoints: [StopDraft]
         /// 수동 경유지와 자동 경유지를 합친 순서(최대 5개). '이 경로로 전송'에 쓴다.
         var mergedWaypoints: [StopDraft]
@@ -2304,8 +2305,8 @@ enum KakaoRecommendedRoutePlanner {
     private static let divergentEndAvoidM: Double = 1_500
     /// 갈라진 구간 후보가 다른 경로와 떨어져 있어야 할 최소 거리(m).
     private static let divergentMinDistM: Double = 500
-    /// 갈라진 구간 1순위와 2순위 경유지 사이 최소 간격(m).
-    private static let divergentSpacingM: Double = 4_000
+    /// 갈라진 구간에서 고른 자동 경유지 사이 최소 간격(m).
+    private static let divergentSpacingM: Double = 3_000
     /// 갈라진 구간 후보가 부족할 때 안내 지점 여백을 완화한 거리(m). 0m까지 풀지 않는다.
     private static let relaxedGuideAvoidM: Double = 300
     /// 갈라진 구간 정점 판정: 다른 경로선과의 최소 직선거리가 이 거리(m) 이상이면 갈라진 구간으로 본다.
@@ -2756,7 +2757,9 @@ enum KakaoRecommendedRoutePlanner {
     }
 
     /// 갈라진 구간에서 자동 경유지 후보 세트(시도 순서)를 만든다.
-    /// - 구간이 여러 개면 우선순위가 가장 높은 구간에서 1곳, 4km 이상 떨어진 두 번째 구간에서 1곳을 고른다.
+    /// - 연속 갈라진 구간마다 가장 좋은 후보 1개씩 고르고, 서로 3km 이상 떨어진 것만 남긴다.
+    /// - 핀 수 = max(거리별 기본 개수, 갈라진 구간 후보 수), 상한 min(4, 남은 경유지 자리).
+    /// - 가장 크게 갈라진 구간들 조합 → 상위 2곳 → 상위 1곳 순으로 축소 검증한다.
     /// - 안내 지점 여백은 800m → 후보가 없을 때만 300m까지 완화한다(0m로 풀지 않는다).
     /// - 설정 전환 거리 + 1km 이상 떨어진 지점을 우선하고, 구간 전체가 더 가까우면
     ///   출발지 1.5km 이상 지점을 고르되 그 경유지의 switchKm을 안전하게 줄인다.
@@ -2792,28 +2795,31 @@ enum KakaoRecommendedRoutePlanner {
             if abs(a.separation - b.separation) > 1 { return a.separation > b.separation }
             return a.score < b.score
         }
-
-        var sets: [[AutoWaypointCandidate]] = []
-        if wanted >= 2, slots >= 2 {
-            var pair: [AutoWaypointCandidate]?
-            for seed in ranked {
-                if let mate = ranked.first(where: {
-                    $0.alongM != seed.alongM && abs($0.alongM - seed.alongM) >= divergentSpacingM
-                }) {
-                    pair = [seed, mate].sorted { $0.alongM < $1.alongM }
-                    break
-                }
-            }
-            if let pair {
-                // 2곳 조합을 먼저 검증하고, 실패하면 각 1곳씩으로 다시 검증한다(최대 3회).
-                sets.append(pair)
-                sets.append([pair[0]])
-                sets.append([pair[1]])
-                return sets
-            }
+        // 각 갈라진 구간에서 고른 후보 중 서로 최소 3km 이상 떨어진 것만 남긴다(가장 크게 갈라진 구간 우선).
+        var selected: [AutoWaypointCandidate] = []
+        for candidate in ranked {
+            if selected.contains(where: { abs($0.alongM - candidate.alongM) < divergentSpacingM }) { continue }
+            selected.append(candidate)
         }
-        sets.append([ranked[0]])
-        if ranked.count > 1 { sets.append([ranked[1]]) }
+        guard !selected.isEmpty else { return [] }
+
+        // 거리별 기본 개수(12km+ 1곳 · 30km+ 2곳)와 갈라진 구간 후보 수 중 큰 쪽만큼 핀을 꽂는다.
+        // 상한은 min(4, 남은 경유지 자리) — 수동 경유지 자리를 보존하고 실차 번거로움을 줄인다.
+        let capAuto = min(4, slots)
+        let desiredPins = min(capAuto, max(wanted, selected.count))
+        let top = Array(selected.prefix(desiredPins))
+        guard !top.isEmpty else { return [] }
+
+        // 검증 순서: 가장 크게 갈라진 구간들(최대 desiredPins곳) 조합 → 상위 2곳 → 상위 1곳.
+        // 검증 시도는 최대 3회(option()의 maxValidationAttempts 캡).
+        var counts: [Int] = [top.count]
+        if top.count > 2 { counts.append(2) }
+        if top.count > 1 { counts.append(1) }
+        var sets: [[AutoWaypointCandidate]] = []
+        for count in counts {
+            let subset = Array(top.prefix(count)).sorted { $0.alongM < $1.alongM }
+            sets.append(subset)
+        }
         return sets
     }
 
