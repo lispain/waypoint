@@ -105,6 +105,8 @@ final class AppModel: ObservableObject {
     private var routeAutoSwitch = true
     /// 경로 시작 시 설정한 자동 전환 거리(m). 기본 2km.
     private var routeAutoSwitchMeters: Double = 2000
+    /// 경유지별 자동 전환 거리(m). 경유지(정차지) 순서와 같고, 없거나 넘치면 routeAutoSwitchMeters를 쓴다.
+    private var routeAutoSwitchMetersPerStop: [Double]?
     private var routeGroupId = UUID()
     /// 현재 정차지 전송이 성공했는지. 실패하면 자동 재시도하고,
     /// 성공 전에는 다음 목적지로 넘어가지 않는다.
@@ -155,6 +157,8 @@ final class AppModel: ObservableObject {
         var autoSwitch: Bool
         /// 자동 전환 거리(km). 구버전 저장값에는 없을 수 있어 옵셔널(기본 2km).
         var autoSwitchKm: Double?
+        /// 경유지별 자동 전환 거리(km). 구버전 저장값에는 없을 수 있어 옵셔널.
+        var autoSwitchKmPerStop: [Double]?
         var groupId: UUID
         var currentSent: Bool
         var savedAt: Date
@@ -169,6 +173,7 @@ final class AppModel: ObservableObject {
         let state = PersistedRoute(stops: routeStops, index: routeIndex,
                                    purpose: routePurpose, autoSwitch: routeAutoSwitch,
                                    autoSwitchKm: routeAutoSwitchMeters / 1000,
+                                   autoSwitchKmPerStop: routeAutoSwitchMetersPerStop.map { list in list.map { $0 / 1000 } },
                                    groupId: routeGroupId, currentSent: routeCurrentSent,
                                    savedAt: Date())
         if let data = try? JSONEncoder().encode(state) {
@@ -199,6 +204,7 @@ final class AppModel: ObservableObject {
         routePurpose = state.purpose
         routeAutoSwitch = state.autoSwitch
         routeAutoSwitchMeters = (state.autoSwitchKm ?? 2) * 1000
+        routeAutoSwitchMetersPerStop = state.autoSwitchKmPerStop?.map { $0 * 1000 }
         routeGroupId = state.groupId
         routeCurrentSent = state.currentSent
         updateActiveRouteText()
@@ -531,7 +537,8 @@ final class AppModel: ObservableObject {
     /// - 자동 전환 꺼짐(일괄 모드): 경유지+최종 목적지를 한 번에 보내고, 도착 시 앱 안내만 넘긴다.
     func sendRoute(waypoints: [StopDraft], final: StopDraft,
                    purpose: TripPurpose, autoSwitch: Bool,
-                   autoSwitchKm: Double = DriveSettings.waypointAutoSwitchKm) {
+                   autoSwitchKm: Double = DriveSettings.waypointAutoSwitchKm,
+                   autoSwitchKmPerStop: [Double]? = nil) {
         routeGeneration += 1
         routeStops = waypoints + [final]
         routeIndex = 0
@@ -540,6 +547,10 @@ final class AppModel: ObservableObject {
         routeAutoSwitch = autoSwitch
         // 출퇴근 즐겨찾기는 1~5km(0.7.154), 목적지 화면 슬라이더는 2~10km라서 하한을 1km로 둔다.
         routeAutoSwitchMeters = min(max(autoSwitchKm, 1), 10) * 1000
+        // 경유지별로 다른 자동 전환 거리가 오면 정차지 순서대로 저장한다(혼합 도로 방어).
+        routeAutoSwitchMetersPerStop = autoSwitchKmPerStop?.map { list in
+            list.map { km in min(max(km, 1), 10) * 1000 }
+        }
         routeGroupId = UUID()
         routeCurrentSent = false
         lastRouteSendAttemptAt = nil
@@ -553,6 +564,17 @@ final class AppModel: ObservableObject {
             sendCurrentStop()
         }
     }
+
+    /// 정차지 index에 적용되는 자동 전환 거리(m). 경유지별 값이 있으면 그 값을, 없으면 공통 값을 쓴다.
+    private func switchMeters(at index: Int) -> Double {
+        if let list = routeAutoSwitchMetersPerStop, index >= 0, index < list.count {
+            return list[index]
+        }
+        return routeAutoSwitchMeters
+    }
+
+    /// 현재 향하는 정차지에 적용되는 자동 전환 거리(m).
+    private var currentSwitchMeters: Double { switchMeters(at: routeIndex) }
 
     func sendNextStop() {
         // 전송 중에 자동 전환과 버튼이 겹쳐 두 번 보내면 routeIndex가 건너뛰어
@@ -619,7 +641,7 @@ final class AppModel: ObservableObject {
                 recordSend(stop: stop, index: index, total: total)
                         if index < total - 1 {
                     destinationStatus = routeAutoSwitch
-                        ? "\(stop.place.name) 전송 완료. \(Self.kmText(routeAutoSwitchMeters)) 전에 다음 목적지를 자동 전송해요"
+                        ? "\(stop.place.name) 전송 완료. \(Self.kmText(switchMeters(at: index))) 전에 다음 목적지를 자동 전송해요"
                         : "\(stop.place.name) 전송 완료."
                 } else {
                     destinationStatus = "\(stop.place.name) 전송 완료"
@@ -700,7 +722,7 @@ final class AppModel: ObservableObject {
                 latitude: current.place.latitude, longitude: current.place.longitude))
             text += String(format: " · 경유지까지 %.1fkm", meters / 1000)
         }
-        text += routeAutoSwitch ? " · \(Self.kmText(routeAutoSwitchMeters)) 전 자동 전환" : " · 일괄 전송(도착 시 자동 전환)"
+        text += routeAutoSwitch ? " · \(Self.kmText(currentSwitchMeters)) 전 자동 전환" : " · 일괄 전송(도착 시 자동 전환)"
         if activeRouteText != text { activeRouteText = text }
     }
 
@@ -731,8 +753,9 @@ final class AppModel: ObservableObject {
             }
             return
         }
-        if meters <= routeAutoSwitchMeters {
-            service.onLog?("경유지 \(Self.kmText(routeAutoSwitchMeters)) 이내 (\(Int(meters))m · \(source)), 다음 목적지 자동 전송")
+        let threshold = currentSwitchMeters
+        if meters <= threshold {
+            service.onLog?("경유지 \(Self.kmText(threshold)) 이내 (\(Int(meters))m · \(source)), 다음 목적지 자동 전송")
             sendNextStop()
         }
     }
