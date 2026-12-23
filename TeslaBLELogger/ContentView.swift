@@ -33,6 +33,7 @@ struct SettingsView: View {
     @State private var showPairing = false
     @State private var showPlaces = false
     @State private var showKakaoGuide = false
+    @State private var showKakaoNativeGuide = false
     @State private var showGuide = false
     @State private var locationStatus: CLAuthorizationStatus = .notDetermined
     @State private var bluetoothAuth: CBManagerAuthorization = .notDetermined
@@ -46,6 +47,7 @@ struct SettingsView: View {
                     vehicleSection
                     placesSection
                     kakaoKeySection
+                    kakaoNativeKeySection
                     guideSection
                     legalSection
                 }
@@ -324,7 +326,7 @@ struct SettingsView: View {
             kakaoGuideStep("1", "카카오 디벨로퍼스(developers.kakao.com)에 접속해 카카오 계정으로 로그인하세요.")
             kakaoGuideStep("2", "상단 [내 애플리케이션] → [애플리케이션 추가하기]를 누르고 앱 이름(예: 웨이포인트)과 사업자명을 입력해 만듭니다.")
             kakaoGuideStep("3", "만든 앱을 열고 왼쪽 [앱 키] 메뉴에서 REST API 키 옆 [복사]를 누르세요.")
-            kakaoGuideStep("4", "(참고) 장소·주소 검색(로컬 API)은 별도 유료 결제 없이 기본 무료 호출량으로 바로 쓸 수 있고, 이 앱은 네이티브 앱 키나 iOS 번들 ID 등록이 필요 없어요.")
+            kakaoGuideStep("4", "(참고) 장소·주소 검색(로컬 API)과 추천경로 계산은 별도 유료 결제 없이 기본 무료 호출량으로 바로 쓸 수 있어요. 추천경로 확인 팝업에 카카오 지도를 띄우려면 같은 앱의 네이티브 앱 키와 iOS 번들 ID(com.lispain.waypoint) 등록이 필요해요.")
             kakaoGuideStep("5", "복사한 키를 위 입력칸에 붙여 넣으면 끝! 키는 외부로 전송되지 않고 이 폰에만 저장돼요.")
             Text("검색이 실패(HTTP 401/403)하면 복사한 키가 REST API 키가 맞는지(JavaScript·네이티브·Admin 키 아님) 확인하고, [제품 설정] → [카카오맵]이 켜져 있는지도 확인해 주세요.")
                 .font(.system(size: 12))
@@ -358,6 +360,74 @@ struct SettingsView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    // MARK: 카카오 네이티브 앱 키 (추천경로 확인 팝업 지도)
+
+    /// 추천경로 확인 팝업의 카카오 지도(KNMapView)는 KNSDK 초기화에 네이티브 앱 키가 필요하다.
+    /// REST API 키와 별개 키라 따로 입력받는다.
+    private var kakaoNativeKeySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "카카오 네이티브 앱 키 (선택)")
+            DriveCard(spacing: 12) {
+                DriveInfoRow(title: "카카오 네이티브 앱 키",
+                             subtitle: model.kakaoNativeKey.trimmingCharacters(in: .whitespaces).isEmpty
+                                ? "키를 넣으면 추천경로 확인 팝업에 지도를 표시해요"
+                                : "입력됨 · 추천경로 확인 팝업 지도") {
+                    Text(kakaoNativeKeyState.text)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(kakaoNativeKeyState.color)
+                }
+                SecureField("Kakao 네이티브 앱 키", text: $model.kakaoNativeKey)
+                    .autocorrectionDisabled()
+                    .driveField()
+                Text("추천경로 확인 팝업의 카카오 지도(KNSDK)를 그릴 때 쓰는 키예요. REST API 키와 다른 키라 따로 넣어야 해요. 키가 없으면 팝업에 설정 안내가 나오고 추천경로 정보는 아래에 그대로 보여요. 키는 이 폰에만 저장됩니다.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                DriveHairline()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showKakaoNativeGuide.toggle() }
+                } label: {
+                    DriveDisclosureRow(title: "발급 방법 보기",
+                                       subtitle: "같은 카카오 앱에서 무료 · 약 3분 소요",
+                                       isExpanded: showKakaoNativeGuide)
+                }
+                .buttonStyle(.plain)
+                if showKakaoNativeGuide {
+                    kakaoNativeGuide
+                }
+            }
+        }
+    }
+
+    /// 카카오 네이티브 앱 키 발급 안내(접힘 기본).
+    /// 추천경로 확인 팝업의 카카오 지도(KNSDK) 초기화에 쓰는 키라 REST API 키와 발급 절차가 다르다.
+    private var kakaoNativeGuide: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            kakaoGuideStep("1", "카카오 디벨로퍼스(developers.kakao.com)에 접속해 카카오 계정으로 로그인하세요.")
+            kakaoGuideStep("2", "상단 [내 애플리케이션]에서 REST API 키를 발급받은 그 앱을 선택하세요. 앱이 없으면 [애플리케이션 추가하기]로 앱 이름(예: 웨이포인트)과 사업자명을 입력해 새로 만드세요.")
+            kakaoGuideStep("3", "왼쪽 [앱 설정] → [플랫폼] → [iOS 플랫폼 등록]을 열고 번들 ID com.lispain.waypoint를 입력해 등록하세요. 이 번들 ID를 등록해야 네이티브 앱 키가 동작해요.")
+            kakaoGuideStep("4", "왼쪽 [제품 설정] → [카카오내비]를 켜세요(사용 설정 ON). 지도·경로 안내 SDK(KNSDK)에 필요해요.")
+            kakaoGuideStep("5", "왼쪽 [앱 키] 메뉴에서 네이티브 앱 키 옆 [복사]를 누르세요. REST API 키가 아니라 네이티브 앱 키예요.")
+            kakaoGuideStep("6", "복사한 키를 위 입력칸에 붙여 넣으면 끝! 키는 외부로 전송되지 않고 이 폰의 iOS Keychain에만 저장돼요.")
+            Text("키가 없거나 초기화에 실패해도 검색·추천경로·전송은 그대로 동작하고, 팝업의 지도 자리에 안내 문구만 표시돼요.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                openURL(URL(string: "https://developers.kakao.com/console/app")!)
+            } label: {
+                Text("developers.kakao.com 열기")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DriveTheme.blue)
+                    .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.top, 2)
     }
 
     // MARK: 사용법 · 기능 안내
@@ -444,6 +514,13 @@ struct SettingsView: View {
 
     private var kakaoKeyState: (text: String, color: Color) {
         if model.kakaoKey.trimmingCharacters(in: .whitespaces).isEmpty {
+            return ("키 필요", DriveTheme.orange)
+        }
+        return ("입력됨", DriveTheme.green)
+    }
+
+    private var kakaoNativeKeyState: (text: String, color: Color) {
+        if model.kakaoNativeKey.trimmingCharacters(in: .whitespaces).isEmpty {
             return ("키 필요", DriveTheme.orange)
         }
         return ("입력됨", DriveTheme.green)

@@ -431,6 +431,13 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     /// 같은 목적지 makeTrip 실패 시 재시도 간격(초).
     private static let tripRetryInterval: TimeInterval = 15
 
+    /// 추천경로 확인 팝업이 KNSDK를 먼저 초기화한 경우, 같은 키로 다시 initialize하지 않도록 기록한다.
+    func noteInitializedExternally(key: String) {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if initializedKey.isEmpty { initializedKey = trimmed }
+    }
+
     /// 네이티브 앱 키가 있으면 SDK 초기화 후 안전운행 모드를 시작한다.
     /// 이미 실행 중이면 아무것도 하지 않는다(세션 재시작 시 사용량 추가 차감 방지).
     func startIfNeeded(nativeKey: String) {
@@ -2032,6 +2039,7 @@ final class KakaoSafetyService: ObservableObject {
     var onLog: ((String) -> Void)?
     var onSdkGuideEnded: (() -> Void)?
     func startIfNeeded(nativeKey: String) {}
+    func noteInitializedExternally(key: String) {}
     func stop() {}
     func setVehicleConnected(_ connected: Bool) {}
     var hasActiveTripDestination: Bool { false }

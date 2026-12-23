@@ -38,7 +38,7 @@ struct WaypointGuideSheet: View {
 
     private var setupSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            DriveSectionTitle(text: "처음 설정 (3단계)")
+            DriveSectionTitle(text: "처음 설정 (4단계)")
             DriveCard(spacing: 12) {
                 permissionCallout
                 DriveHairline()
@@ -48,7 +48,10 @@ struct WaypointGuideSheet: View {
                 setupStep(number: "2", title: "Kakao REST API 키 입력",
                           text: "무료로 발급받은 REST API 키를 설정에 넣으세요. 발급 방법은 설정의 '발급 방법 보기'에 단계별로 있어요.")
                 DriveHairline()
-                setupStep(number: "3", title: "집 · 회사 주소 설정",
+                setupStep(number: "3", title: "카카오 네이티브 앱 키 입력 (선택)",
+                          text: "추천경로 확인 팝업에 카카오 지도를 띄우려면 같은 카카오 앱의 네이티브 앱 키가 필요해요. [앱 설정] → [플랫폼] → [iOS 플랫폼 등록]에 번들 ID com.lispain.waypoint를 등록하고, [제품 설정] → [카카오내비]를 켠 뒤, [앱 키]에서 네이티브 앱 키를 복사해 설정에 넣으세요. 자세한 순서는 설정의 '카카오 네이티브 앱 키' → '발급 방법 보기'에 있어요.")
+                DriveHairline()
+                setupStep(number: "4", title: "집 · 회사 주소 설정",
                           text: "설정 > 주소 설정에서 주소를 넣고 '주소로 좌표 찾기'를 누르면 좌표까지 채워져요.")
             }
         }

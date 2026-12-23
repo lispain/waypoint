@@ -679,6 +679,7 @@ struct DestinationView: View {
             }
             .sheet(item: $pendingRoutePlan) { pending in
                 RouteCompareSheet(pending: pending,
+                                  nativeAppKey: model.kakaoNativeKey,
                                   onSend: {
                     pendingRoutePlan = nil
                     model.sendRoute(waypoints: pending.mergedWaypoints, final: pending.finalStop,
@@ -2398,6 +2399,8 @@ struct PendingRoutePlan: Identifiable {
 /// 회색 선(원래 경로), 파란 선(추천경로), 주황 핀(자동 경유지), 빨강 핀(최종 목적지)을 표시한다.
 struct RouteCompareSheet: View {
     var pending: PendingRoutePlan
+    /// 설정에 입력한 카카오 네이티브 앱 키. 팝업 지도(KNSDK)를 초기화할 때 쓴다.
+    var nativeAppKey: String = ""
     var onSend: () -> Void
     var onSendWithoutAuto: () -> Void
     var onCancel: () -> Void
@@ -2424,7 +2427,8 @@ struct RouteCompareSheet: View {
                                 },
                                 destination: CLLocationCoordinate2D(
                                     latitude: pending.finalStop.place.latitude,
-                                    longitude: pending.finalStop.place.longitude))
+                                    longitude: pending.finalStop.place.longitude),
+                                nativeAppKey: nativeAppKey)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
@@ -2500,6 +2504,8 @@ struct RouteCompareMapView: UIViewRepresentable {
     var recommended: [CLLocationCoordinate2D]
     var autoWaypoints: [CLLocationCoordinate2D]
     var destination: CLLocationCoordinate2D
+    /// KNSDK 초기화에 쓰는 카카오 네이티브 앱 키(설정에 입력한 값, KakaoSafety와 같은 키).
+    var nativeAppKey: String = ""
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -2532,13 +2538,19 @@ struct RouteCompareMapView: UIViewRepresentable {
         private var retryCount = 0
         private var retryScheduled = false
         private var appliedKey = ""
+        /// 팝업에서 KNSDK 초기화를 요청한 뒤 응답을 기다리는 중인지(중복 initialize 호출 방지).
+        private var initRequested = false
+        /// 팝업에서 요청한 KNSDK 초기화가 성공했는지(이후 같은 initialize를 다시 부르지 않는다).
+        private var initCompleted = false
 
         init(_ parent: RouteCompareMapView) {
             self.parent = parent
         }
 
-        /// KNSDK 지도(KNMapView)를 한 번만 만든다. KNSDK 초기화 전이거나 아직 크기가 정해지지
-        /// 않았으면 잠깐 뒤 다시 시도하고, 끝내 안 되면 지도 자리에 안내 문구를 보여 준다(크래시 없이 동작).
+        /// KNSDK 지도(KNMapView)를 한 번만 만든다.
+        /// - SDK가 이미 초기화돼 있으면 바로 지도를 만든다.
+        /// - 아직이면 저장된 카카오 네이티브 앱 키로 팝업에서 직접 초기화를 요청한다(중복 호출 방지).
+        /// - 키가 비어 있으면 기다리지 않고 설정 안내를, 초기화가 실패하면 오류 요약과 안내를 보여 준다.
         func attachIfNeeded(to container: UIView) {
             self.container = container
             guard fallbackLabel == nil else { return }
@@ -2548,25 +2560,79 @@ struct RouteCompareMapView: UIViewRepresentable {
                 scheduleRetry(for: container)
                 return
             }
-            if let sdk = KNSDK.sharedInstance(), KNMapIsInitialized(sdk),
-               let map = KNMapCreateView(sdk, container.bounds) {
-                map.frame = container.bounds
-                map.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                map.mapTheme = KNMapNightTheme()
-                map.isVisibleTraffic = false
-                container.addSubview(map)
-                mapView = map
-                appliedKey = ""
-                applyRouteIfNeeded()
+            guard let sdk = KNSDK.sharedInstance() else {
+                showFallback(in: container, text: Self.genericFallbackText)
                 return
             }
-            if retryCount < 24 {
-                scheduleRetry(for: container)
+            if KNMapIsInitialized(sdk) {
+                if let map = KNMapCreateView(sdk, container.bounds) {
+                    map.frame = container.bounds
+                    map.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                    map.mapTheme = KNMapNightTheme()
+                    map.isVisibleTraffic = false
+                    container.addSubview(map)
+                    mapView = map
+                    appliedKey = ""
+                    applyRouteIfNeeded()
+                    return
+                }
+                if retryCount < 24 {
+                    scheduleRetry(for: container)
+                    return
+                }
+                showFallback(in: container, text: Self.genericFallbackText)
                 return
             }
+            let key = parent.nativeAppKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if key.isEmpty {
+                showFallback(in: container, text: Self.missingKeyText)
+                return
+            }
+            // 이 팝업이 이미 초기화를 요청했거나(중복 호출 방지) 다른 곳에서 초기화 중이면
+            // initialize를 다시 부르지 않고 끝날 때까지 다시 시도한다.
+            if initRequested || initCompleted || KNMapIsInitializing(sdk) {
+                if retryCount < 24 {
+                    scheduleRetry(for: container)
+                    return
+                }
+                showFallback(in: container, text: Self.genericFallbackText)
+                return
+            }
+            initRequested = true
+            let clientVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.4"
+            sdk.initialize(withAppKey: key, clientVersion: clientVersion) { [weak self, weak container] error in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.initRequested = false
+                    if let error {
+                        let summary = Self.errorSummary(error)
+                        let text = "카카오 지도를 초기화하지 못했어요\n추천경로 정보는 아래에 그대로 보여요"
+                            + (summary.isEmpty ? "" : "\n(\(summary))")
+                        if let container {
+                            self.showFallback(in: container, text: text)
+                        }
+                        return
+                    }
+                    self.initCompleted = true
+                    // 초기화를 기다리는 동안 안내 문구가 떠 있었을 수 있으니 지우고 바로 지도를 만든다.
+                    self.fallbackLabel?.removeFromSuperview()
+                    self.fallbackLabel = nil
+                    self.retryCount = 0
+                    // 팝업이 먼저 초기화했으니 단속 안내 서비스가 같은 키로 다시 initialize하지 않게 기록한다.
+                    KakaoSafetyService.shared.noteInitializedExternally(key: key)
+                    if let container {
+                        self.attachIfNeeded(to: container)
+                    }
+                }
+            }
+            return
+            #else
+            showFallback(in: container, text: Self.genericFallbackText)
             #endif
-            showFallback(in: container)
         }
+
+        private static let genericFallbackText = "카카오 지도를 표시할 수 없어요\n추천경로 정보는 아래에 그대로 보여요"
+        private static let missingKeyText = "설정에 카카오 네이티브 앱 키를 입력하면\n지도가 표시돼요"
 
         private func scheduleRetry(for container: UIView) {
             guard !retryScheduled, retryCount < 24 else { return }
@@ -2579,7 +2645,7 @@ struct RouteCompareMapView: UIViewRepresentable {
                     if self.retryCount < 24 {
                         self.scheduleRetry(for: container)
                     } else {
-                        self.showFallback(in: container)
+                        self.showFallback(in: container, text: Self.genericFallbackText)
                     }
                     return
                 }
@@ -2588,14 +2654,14 @@ struct RouteCompareMapView: UIViewRepresentable {
         }
 
         /// 지도를 못 띄우는 상태에서도 팝업이 깨지지 않게 안내 문구를 대신 보여 준다.
-        private func showFallback(in container: UIView) {
+        private func showFallback(in container: UIView, text: String) {
             guard fallbackLabel == nil else { return }
             let label = UILabel()
             label.numberOfLines = 0
             label.textAlignment = .center
             label.font = .systemFont(ofSize: 14, weight: .semibold)
             label.textColor = UIColor(white: 1, alpha: 0.56)
-            label.text = "카카오 지도를 표시할 수 없어요\n추천경로 정보는 아래에 그대로 보여요"
+            label.text = text
             label.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(label)
             NSLayoutConstraint.activate([
@@ -2606,6 +2672,17 @@ struct RouteCompareMapView: UIViewRepresentable {
             ])
             fallbackLabel = label
         }
+
+        #if canImport(KNSDK)
+        /// KNSDK 초기화 오류를 한 줄로 요약한다(예: "C103 · SDK Certification Failed").
+        private static func errorSummary(_ error: KNError) -> String {
+            let code = error.code.trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = (error.msg ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if code.isEmpty { return message }
+            if message.isEmpty { return code }
+            return "\(code) · \(message)"
+        }
+        #endif
 
         func detach() {
             #if canImport(KNSDK)

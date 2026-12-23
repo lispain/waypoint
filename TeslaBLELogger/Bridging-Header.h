@@ -30,6 +30,10 @@ static inline BOOL KNMapIsInitialized(KNSDK *sdk) {
     return sdk.initSt == KNSDKInitState_Initialized;
 }
 
+static inline BOOL KNMapIsInitializing(KNSDK *sdk) {
+    return sdk.initSt == KNSDKInitState_OnInitializing;
+}
+
 static inline KNMapView * _Nullable KNMapCreateView(KNSDK *sdk, CGRect frame) {
     return [sdk makeMapViewWithFrame:frame];
 }
