@@ -532,7 +532,7 @@ struct SettingsView: View {
 
     private var legalSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            DriveSectionTitle(text: "앱 정보 · 고지")
+            DriveSectionTitle(text: "앱 정보 · 라이선스 · 고지")
             DriveCard(spacing: 10) {
                 HStack {
                     Text("웨이포인트")
