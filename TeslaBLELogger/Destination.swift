@@ -1392,11 +1392,6 @@ struct DestinationView: View {
             planningAutoRoute = false
             model.appendLog("진단: 추천경로 \(result.diagnostic)")
             switch result {
-            case .tooShort:
-                model.sendRoute(waypoints: manualWaypoints, final: finalStop,
-                                purpose: .personal, autoSwitch: autoSwitch,
-                                autoSwitchKm: autoSwitchKm)
-                showRouteToast("12km 미만이라 자동 경유지 없이 보냈어요")
             case .failed(let reason, _):
                 // 실패해도 차로 자동 전송하지 않는다. 이유만 짧게 알려 주고 다시 시도하게 둔다.
                 showRouteToast("추천경로 확인 실패: \(reason)")
@@ -2223,7 +2218,8 @@ struct CommuteRouteSheet: View {
 /// 경유지로 자동 등록한다(갈라진 구간 수에 따라 최대 4곳). 두 후보를 함께 만들어 지도 팝업에서 비교·선택하게 한다.
 /// 차가 최종 목적지만 보고 원치 않는 경로로 가는 것을 막으려는 선택 옵션이다.
 /// 부작용 방지 규칙:
-/// - 전체 경로가 12km 미만이면 등록하지 않는다(가까운 목적지에서는 경유지가 방해).
+/// - 전체 경로가 10km 미만이면 자동 경유지를 넣지 않고, 경유지 없는 후보를 지도 확인 팝업으로
+///   띄워 확인 후 전송한다(가까운 목적지에서는 경유지가 방해). 10km 이상부터 자동 경유지를 넣는다.
 /// - 분기점·출구·교차로 등 안내 지점 800m 안쪽은 피하고, 직선 구간(전후 300m 방위 변화
 ///   작음)과 같은 도로명이 이어지는 구간을 우선한다.
 /// - 두 후보 경로(RECOMMEND·TIME)가 모두 계산되면 조건 없이 두 후보를 함께 표시한다.
@@ -2276,11 +2272,10 @@ enum KakaoRecommendedRoutePlanner {
         var diagnostic: String = ""
     }
 
-    /// plan() 결과. 건너뛴 이유를 호출 쪽 토스트로 보여 주기 위해 성공·12km 미만·실패를 나눈다.
+    /// plan() 결과. 팝업으로 띄울 성공과 실패를 나눈다.
+    /// 10km 미만도 자동 경유지 없는 후보를 .planned로 돌려 지도 확인 팝업에서 확인 후 전송한다.
     enum PlanResult {
         case planned(Plan)
-        /// 전체 경로가 12km 미만이라 자동 경유지를 등록하지 않는다.
-        case tooShort
         /// 길찾기 실패. `reason`은 토스트용 짧은 이유, `detail`은 진단 로그용 자세한 이유다.
         /// 실패해도 호출 쪽은 차로 자동 전송하지 않고 이유만 알려 준다.
         case failed(reason: String, detail: String)
@@ -2289,7 +2284,6 @@ enum KakaoRecommendedRoutePlanner {
         var diagnostic: String {
             switch self {
             case .planned(let plan): return plan.diagnostic
-            case .tooShort: return "12km 미만 · 자동 경유지 없이 전송"
             case .failed(_, let detail): return "실패 · \(detail)"
             }
         }
@@ -2327,14 +2321,15 @@ enum KakaoRecommendedRoutePlanner {
         }
     }
 
-    /// 후보 경로 1개를 처리한 결과. 초기 경로가 12km 이상이면 `option`은 항상 값이 있다.
+    /// 후보 경로 1개를 처리한 결과. 초기 경로가 10km 이상이면 `option`은 항상 값이 있다.
     private struct OptionOutcome {
         var option: RouteOption?
         /// 진단 로그용 한 줄 요약(자동 경유지 수 또는 검증 실패 이유).
         var diagnostic: String
     }
 
-    private static let minRouteM: Double = 12_000
+    /// 자동 경유지를 넣는 최소 경로 거리(m). 10km 미만은 자동 경유지 없이 팝업 확인 후 전송한다.
+    private static let minRouteM: Double = 10_000
     private static let twoPointRouteM: Double = 30_000
     private static let guideAvoidM: Double = 800
     private static let endAvoidM: Double = 3_000
@@ -2419,7 +2414,42 @@ enum KakaoRecommendedRoutePlanner {
             return .failed(reason: reason, detail: detail)
         }
         let longest = max(recommendBase?.distanceM ?? 0, timeBase?.distanceM ?? 0)
-        guard longest >= minRouteM else { return .tooShort }
+
+        // 10km 미만: 자동 경유지를 넣지 않고, 카카오 경로 후보(경유지 0개)를 지도 확인 팝업으로 띄운다.
+        // 자동 전송하지 않고 팝업에서 확인 후 전송한다(10km 이상부터 자동 경유지 포함).
+        if longest < minRouteM {
+            let shortNote = "10km 미만 · 자동 경유지 없이 전송"
+            var shortOptions: [RouteOption] = []
+            if let recommendBase {
+                shortOptions.append(plainOption(base: recommendBase, priority: "RECOMMEND",
+                                                manualWaypoints: manualWaypoints,
+                                                autoSwitchKm: autoSwitchKm, note: shortNote))
+            }
+            if let timeBase {
+                shortOptions.append(plainOption(base: timeBase, priority: "TIME",
+                                                manualWaypoints: manualWaypoints,
+                                                autoSwitchKm: autoSwitchKm, note: shortNote))
+            }
+            guard !shortOptions.isEmpty else {
+                return .failed(reason: "경로 후보 없음", detail: "10km 미만 후보 없음")
+            }
+            // 두 후보가 완전히 동일한 경로일 때만 RECOMMEND 1개로 합친다(10km 이상과 같은 규칙).
+            if let recommendBase, let timeBase,
+               maxSeparation(between: recommendBase, and: timeBase) < identicalMaxSepM,
+               abs(recommendBase.distanceM - timeBase.distanceM) <= identicalDistanceToleranceM,
+               abs(recommendBase.durationSec - timeBase.durationSec) <= identicalDurationToleranceSec {
+                shortOptions = [shortOptions[0]]
+            }
+            // 기본 선택은 소요 시간이 더 짧은 쪽. 같으면 먼저 들어온 RECOMMEND.
+            let defaultID = shortOptions.reduce(shortOptions[0]) { best, item in
+                item.durationSeconds < best.durationSeconds ? item : best
+            }.id
+            let diagnostic = "10km 미만 · 자동 경유지 없이 전송 · 후보 \(shortOptions.count)개"
+            return .planned(Plan(options: shortOptions,
+                                 defaultOptionID: defaultID,
+                                 note: "카카오 경로 후보 \(shortOptions.count)개 · 10km 미만 자동 경유지 없음",
+                                 diagnostic: diagnostic))
+        }
 
         // 두 후보가 모두 받아지면 지도에서 가장 크게 갈라지는 거리(최대 이격 거리)를 잰다.
         // 1km 이상 갈라지면 서로를 other로 넘겨 각자 갈라지는 구간에 경유지를 우선 배치한다.
@@ -2495,7 +2525,7 @@ enum KakaoRecommendedRoutePlanner {
     ///   연속 갈라진 구간(segment)에서만 안전한 지점을 고른다. 갈라진 구간에 지점을 못 찾으면
     ///   합쳐진 구간(위치 비율 50%)으로 대체하지 않고, 자동 경유지 없이 안내 문구만 남긴다.
     /// - 후보별 도착 시간 검증 시도는 최대 3회로 캡을 걸어 팝업 로딩 지연을 막는다.
-    /// - 자동 경유지 추출·검증이 모두 실패해도 초기 경로(12km 이상)를 받았으면 nil로 버리지 않고
+    /// - 자동 경유지 추출·검증이 모두 실패해도 초기 경로(10km 이상)를 받았으면 nil로 버리지 않고
     ///   자동 경유지 없는 RouteOption을 돌려줘 지도 확인 팝업을 띄운다(차로 자동 전송하지 않는다).
     private static func option(for base: RouteData?, priority: String,
                                other: RouteData?,
@@ -2507,7 +2537,7 @@ enum KakaoRecommendedRoutePlanner {
         guard let base else { return OptionOutcome(option: nil, diagnostic: "\(priority) 초기 경로 없음") }
         guard base.distanceM >= minRouteM else {
             return OptionOutcome(option: nil,
-                                 diagnostic: "\(priority) 12km 미만(\(String(format: "%.1fkm", base.distanceM / 1000)))")
+                                 diagnostic: "\(priority) 10km 미만(\(String(format: "%.1fkm", base.distanceM / 1000)))")
         }
         let wanted = base.distanceM >= twoPointRouteM ? 2 : 1
         let timeBudget = max(180.0, base.durationSec * 0.05)
@@ -2665,7 +2695,7 @@ enum KakaoRecommendedRoutePlanner {
                 diagnostic: "\(priority) 자동 경유지 \(autoWaypoints.count)곳(\(km) · \(minutes)분 · \(hint))")
         }
 
-        // 초기 경로는 정상 수신(12km 이상)했는데 자동 경유지 검증만 모두 실패한 경우.
+        // 초기 경로는 정상 수신(10km 이상)했는데 자동 경유지 검증만 모두 실패한 경우.
         // nil → .failed로 버리지 않고, 자동 경유지 없는 후보로 지도 확인 팝업을 띄운다.
         let failureDetail = failureNotes.isEmpty ? "후보 0개" : failureNotes.joined(separator: " / ")
         let diagnostic = "\(priority) 자동 경유지 검증 실패(시도 \(attempts)회 · \(candidateNote) · \(failureDetail)) · 목적지만 전송 팝업"
@@ -2943,7 +2973,7 @@ enum KakaoRecommendedRoutePlanner {
         }
         guard !selected.isEmpty else { return [] }
 
-        // 거리별 기본 개수(12km+ 1곳 · 30km+ 2곳)와 갈라진 구간 후보 수 중 큰 쪽만큼 핀을 꽂는다.
+        // 거리별 기본 개수(10km+ 1곳 · 30km+ 2곳)와 갈라진 구간 후보 수 중 큰 쪽만큼 핀을 꽂는다.
         // 상한은 min(4, 남은 경유지 자리) — 수동 경유지 자리를 보존하고 실차 번거로움을 줄인다.
         let capAuto = min(4, slots)
         let desiredPins = min(capAuto, max(wanted, selected.count))
