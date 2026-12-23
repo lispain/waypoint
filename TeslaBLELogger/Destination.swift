@@ -519,6 +519,8 @@ struct DestinationView: View {
     @State private var waypointFrames: [UUID: CGRect] = [:]
     @State private var dragStartFrames: [UUID: CGRect] = [:]
     private static let waypointDragSpace = "destination-waypoints"
+    /// 최근 전송에서 고른 장소를 바로 확인할 수 있게 스크롤할 맨 위 앵커 id.
+    private static let destinationTopID = "destinationTop"
     @State private var results: [DestinationPlace] = []
     @State private var searching = false
     @State private var finalStop: StopDraft?
@@ -560,8 +562,6 @@ struct DestinationView: View {
     @State private var routeOptionsExpanded = false
     /// 최근 전송을 3개보다 더 보여 주는지. 평소에는 3개만 보여 준다.
     @State private var recentExpanded = false
-    /// 목적지 탭 상단 상태 칩에 보여 줄 위치 권한 상태(항상 허용이면 초록 '권한 OK').
-    @State private var locationStatus: CLAuthorizationStatus = .notDetermined
 
     private func commutePreset(for direction: CommuteDirection) -> CommuteRoutePreset? {
         let text = direction == .toWork ? commutePresetJSON : commutePresetHomeJSON
@@ -623,7 +623,7 @@ struct DestinationView: View {
                             .accessibilityLabel("사용법 · 기능 안내")
                             .padding(.top, 4)
                         }
-                        statusChip
+                        .id(Self.destinationTopID)
                         if model.hasActiveRoute {
                             activeRouteCard
                         }
@@ -647,9 +647,11 @@ struct DestinationView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: scrollRequest) { target in
                     guard let target else { return }
+                    // 맨 위 앵커는 화면 맨 위에 붙이고, 검색 결과·경유지 카드는 가운데로 스크롤한다.
+                    let anchor: UnitPoint = target == Self.destinationTopID ? .top : .center
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                         withAnimation(.easeInOut(duration: 0.3)) {
-                            proxy.scrollTo(target, anchor: .center)
+                            proxy.scrollTo(target, anchor: anchor)
                         }
                         scrollRequest = nil
                     }
@@ -691,7 +693,6 @@ struct DestinationView: View {
                 .presentationDetents([.large])
             }
             .onAppear {
-                refreshLocationStatus()
                 model.startLocationForDestination()
                 // 목적지 하나로 주행 중이면 지금 가는 곳을 최종 목적지로 채워 둔다.
                 // 경유지만 검색해 추가하고 "경유지부터 전송"을 누르면,
@@ -711,70 +712,6 @@ struct DestinationView: View {
             routeToastBanner
         }
         .animation(.easeInOut(duration: 0.2), value: routeToast)
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            refreshLocationStatus()
-        }
-        .onChange(of: model.selectedTab) { tab in
-            if tab == 0 { refreshLocationStatus() }
-        }
-    }
-
-    // MARK: - 상단 상태 칩 (차량 연결 · 위치 권한 · 설정)
-
-    private func refreshLocationStatus() {
-        locationStatus = model.locationManager.authorizationStatus
-    }
-
-    private var vehicleChipState: (text: String, color: Color) {
-        if model.vin.isEmpty { return ("차량 미등록", DriveTheme.textTertiary) }
-        if model.isLogging, model.service.status == .connected, model.isBLESampleFresh {
-            return ("차량 연결됨", DriveTheme.green)
-        }
-        return ("차량 연결 대기", DriveTheme.orange)
-    }
-
-    /// 제목 바로 아래 상태 칩. 차량 연결 점 · 위치 권한 점을 보여 주고, 누르면 설정 탭으로 간다.
-    private var statusChip: some View {
-        let vehicle = vehicleChipState
-        let locationOK = locationStatus == .authorizedAlways
-        let locationText = locationOK ? "권한 OK" : "위치 권한 확인"
-        let locationColor = locationOK ? DriveTheme.green : DriveTheme.orange
-        return Button {
-            model.selectedTab = 1
-        } label: {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(vehicle.color)
-                    .frame(width: 8, height: 8)
-                Text(vehicle.text)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(DriveTheme.textPrimary)
-                    .lineLimit(1)
-                Text("·")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(DriveTheme.textTertiary)
-                Circle()
-                    .fill(locationColor)
-                    .frame(width: 8, height: 8)
-                Text(locationText)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(locationColor)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Text("설정 ›")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(DriveTheme.textSecondary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DriveTheme.card)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(vehicle.text), \(locationText), 설정으로 이동")
     }
 
     // MARK: - 진행 중 경로
@@ -1745,27 +1682,51 @@ struct DestinationView: View {
         // 기본은 개인용(업무용 토글 꺼짐). 업무용일 때만 카드에서 켠다.
         let stop = StopDraft(place: place, kind: .place, isClient: false,
                              clientName: place.name, isBusiness: false)
+        let wasAddingWaypoint = addingWaypoint
+        searchFocused = false
+        if let id = applyPlace(stop), wasAddingWaypoint {
+            // 검색 결과에서 넣은 경유지는 그 경유지 카드로 스크롤해 바로 보여 준다.
+            scrollRequest = "waypoint-\(id.uuidString)"
+            clearWaypointHighlight(id)
+        }
+    }
+
+    /// 장소를 경유지 추가 중이면 경유지로, 아니면 최종 목적지로 반영한다.
+    /// 경유지는 최대 5곳까지이고 같은 장소는 두 번 넣지 않는다(이미 있으면 그 카드를 강조).
+    /// - Returns: 경유지로 넣었거나 이미 있던 경유지의 id. 목적지로 넣었거나 자리가 없으면 nil.
+    @discardableResult
+    private func applyPlace(_ stop: StopDraft) -> UUID? {
         if addingWaypoint {
-            guard waypoints.count < 5 else { return }
+            if let existing = waypoints.first(where: { $0.place.id == stop.place.id }) {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    addingWaypoint = false
+                    showSearchResults = false
+                    highlightedWaypointID = existing.id
+                }
+                return existing.id
+            }
+            guard waypoints.count < 5 else { return nil }
             withAnimation(.easeInOut(duration: 0.25)) {
                 waypoints.append(stop)
                 addingWaypoint = false
                 showSearchResults = false
                 highlightedWaypointID = stop.id
             }
-            searchFocused = false
-            scrollRequest = "waypoint-\(stop.id.uuidString)"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
-                if highlightedWaypointID == stop.id {
-                    withAnimation { highlightedWaypointID = nil }
-                }
+            return stop.id
+        }
+        withAnimation(.easeInOut(duration: 0.25)) {
+            finalStop = stop
+            showSearchResults = false
+        }
+        return nil
+    }
+
+    /// 새로 넣은 경유지 강조(파란 테두리)를 잠시 뒤 끈다.
+    private func clearWaypointHighlight(_ id: UUID) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            if highlightedWaypointID == id {
+                withAnimation { highlightedWaypointID = nil }
             }
-        } else {
-            withAnimation(.easeInOut(duration: 0.25)) {
-                finalStop = stop
-                showSearchResults = false
-            }
-            searchFocused = false
         }
     }
 
@@ -1780,12 +1741,16 @@ struct DestinationView: View {
         searchFocused = false
     }
 
+    /// 최근 전송에서 고른 장소를 다시 쓴다. 기본 상태에선 최종 목적지로, 경유지 추가 중이면
+    /// 경유지로 넣고, 누르는 즉시 화면 맨 위로 부드럽게 스크롤해 방금 고른 곳을 바로 확인할 수 있게 한다.
     private func reuse(_ record: SendRecord) {
-        withAnimation(.easeInOut(duration: 0.25)) {
-            finalStop = StopDraft(place: record.place, kind: record.kind,
-                                  isClient: false, clientName: "", isBusiness: false)
-            showSearchResults = false
+        let stop = StopDraft(place: record.place, kind: record.kind,
+                             isClient: false, clientName: "", isBusiness: false)
+        searchFocused = false
+        if let id = applyPlace(stop) {
+            clearWaypointHighlight(id)
         }
+        scrollRequest = Self.destinationTopID
     }
 
     private var finalBinding: Binding<StopDraft> {
