@@ -1212,12 +1212,19 @@ struct DestinationView: View {
                 }
                 .animation(.easeInOut(duration: 0.2), value: autoSwitch)
             }
-            DrivePrimaryButton(title: waypoints.isEmpty ? "목적지 전송"
-                                    : (autoSwitch ? "경유지부터 전송" : "경유지·목적지 한 번에 전송"),
+            DrivePrimaryButton(title: sendButtonTitle,
                                tint: DriveTheme.blue,
-                               enabled: finalStop != nil && !model.isSendingDestination && !planningAutoRoute) {
+                               enabled: finalStop != nil && !model.isSendingDestination && !planningAutoRoute,
+                               showsProgress: showsRoutePlanningProgress) {
                 guard let finalStop else { return }
                 sendWithOptionalAutoRoute(finalStop: finalStop)
+            }
+            if autoRouteWaypoints && finalStop != nil {
+                Text("잠시 후 지도 팝업에서 확인 후 전송해요")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
             if !model.destinationStatus.isEmpty {
                 Text(model.destinationStatus)
@@ -1226,6 +1233,20 @@ struct DestinationView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    /// 전송 버튼 라벨. 추천경로 자동 등록이 켜져 있으면 "경로 확인", 계산·검증 중에는 "경로 확인 중…".
+    /// 꺼져 있으면 기존처럼 목적지·경유지 구성에 맞는 문구를 쓴다.
+    private var sendButtonTitle: String {
+        if autoRouteWaypoints && finalStop != nil {
+            return planningAutoRoute ? "경로 확인 중…" : "경로 확인"
+        }
+        return waypoints.isEmpty ? "목적지 전송"
+            : (autoSwitch ? "경유지부터 전송" : "경유지·목적지 한 번에 전송")
+    }
+
+    private var showsRoutePlanningProgress: Bool {
+        autoRouteWaypoints && finalStop != nil && planningAutoRoute
     }
 
     /// 전송 버튼 동작(0.7.157, 0.7.161). 추천경로 자동 등록이 켜져 있으면 카카오 추천경로를 받아

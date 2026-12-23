@@ -204,22 +204,30 @@ struct DrivePrimaryButton: View {
     let title: String
     var tint: Color = DriveTheme.blue
     var enabled: Bool = true
+    var showsProgress: Bool = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 17, weight: .heavy))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity, minHeight: 52)
-                .background(tint)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            HStack(spacing: 8) {
+                if showsProgress {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(.white)
+                }
+                Text(title)
+                    .font(.system(size: 17, weight: .heavy))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .foregroundStyle(.white)
+            }
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(tint)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.45)
+        .opacity(enabled || showsProgress ? 1 : 0.45)
     }
 }
 
