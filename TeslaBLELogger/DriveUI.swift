@@ -63,6 +63,10 @@ enum DriveSettingsKey {
     /// 경유지 자동 전환 거리(km). 경유지까지 이 거리 안으로 들어오면 다음 목적지를 자동 전송한다.
     /// 기본값 2km, 범위 2~10km.
     static let waypointAutoSwitchKm = "settings.waypointAutoSwitchKm"
+    /// 고속도로 경유지 자동 전환 거리(km). 기본값 5km, 범위 2~10km.
+    static let highwayWaypointAutoSwitchKm = "settings.highwayWaypointAutoSwitchKm"
+    /// 카카오 추천경로 경유지 자동 등록 여부. 기본값 false.
+    static let autoRouteWaypoints = "settings.autoRouteWaypoints"
 
     // 정션뷰(교차로 확대도) · 차선 안내 오버레이 (0.7.112 → 0.7.113 비율별 설정)
     /// 정션뷰(교차로 확대 이미지) 표시. 기본값 true.
