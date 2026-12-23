@@ -640,6 +640,14 @@ final class AppModel: ObservableObject {
         destinationStatus = "\(stop.place.name) 전송 중..."
         updateActiveRouteText()
         Task {
+            defer {
+                // 성공·실패·세대 변경 어느 경로로 끝나도(시간 초과로 정리될 때도) 이 세대의
+                // '전송 중' 표시는 여기서 반드시 끈다(0.7.179).
+                if generation == routeGeneration {
+                    isSendingDestination = false
+                    updateActiveRouteText()
+                }
+            }
             do {
                 try await service.sendDestination(vin: vin, place: stop.place)
                 // 그 사이 새 목적지를 보냈으면 옛 전송 완료가 새 상태를 덮지 않는다.
@@ -668,9 +676,8 @@ final class AppModel: ObservableObject {
                 destinationStatus = "전송 실패(자동 재시도 예정): \(error.localizedDescription)"
                 service.onLog?("목적지 BLE 전송 실패: \(error.localizedDescription) · 20초 후 재시도")
             }
-            isSendingDestination = false
-            updateActiveRouteText()
-            }
+        }
+        scheduleDestinationSendTimeout(generation: generation, name: stop.place.name)
     }
 
     /// 경유지 자동 전환이 꺼져 있을 때 routeStops 전체(경유지 + 최종 목적지)를
@@ -698,6 +705,14 @@ final class AppModel: ObservableObject {
         destinationStatus = "경유지 \(total - 1)곳+최종 목적지 일괄 전송 중..."
         updateActiveRouteText()
         Task {
+            defer {
+                // 성공·실패·세대 변경 어느 경로로 끝나도(시간 초과로 정리될 때도) 이 세대의
+                // '전송 중' 표시는 여기서 반드시 끈다(0.7.179).
+                if generation == routeGeneration {
+                    isSendingDestination = false
+                    updateActiveRouteText()
+                }
+            }
             do {
                 try await service.sendDestinations(vin: vin, places: stops.map(\.place))
                 guard generation == routeGeneration else { return }
@@ -712,9 +727,8 @@ final class AppModel: ObservableObject {
                 destinationStatus = "전송 실패(자동 재시도 예정): \(error.localizedDescription)"
                 service.onLog?("목적지 BLE 일괄 전송 실패: \(error.localizedDescription) · 20초 후 재시도")
             }
-            isSendingDestination = false
-            updateActiveRouteText()
-            }
+        }
+        scheduleDestinationSendTimeout(generation: generation, name: stops[0].place.name)
     }
 
     private func updateActiveRouteText() {
@@ -788,6 +802,27 @@ final class AppModel: ObservableObject {
         let km = meters / 1000
         if abs(km - km.rounded()) < 0.01 { return "\(Int(km.rounded()))km" }
         return String(format: "%.1fkm", km)
+    }
+
+    /// 목적지 BLE 전송 응답을 기다리는 최대 시간(초). 차량 연결이 끊긴 채 응답이 오지 않아도
+    /// isSendingDestination이 잠긴 채 남지 않도록 이 시간 뒤 시간 초과로 정리한다(0.7.179).
+    private static let destinationSendTimeoutSeconds: TimeInterval = 25
+
+    /// 전송 응답이 제한 시간 안에 끝나지 않으면 '전송 중' 표시를 내리고 실패로 정리한다(0.7.179).
+    /// 늦게 끝날 수 있는 원래 전송 Task의 결과는 세대(routeGeneration)를 올려 무시한다.
+    private func scheduleDestinationSendTimeout(generation: Int, name: String) {
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.destinationSendTimeoutSeconds * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            guard self.routeGeneration == generation, self.isSendingDestination else { return }
+            self.routeGeneration += 1
+            self.isSendingDestination = false
+            self.routeCurrentSent = false
+            self.saveRouteState()
+            self.destinationStatus = "전송 실패(차량 응답 시간 초과): 차량 연결을 확인하세요"
+            self.service.onLog?("목적지 BLE 전송 시간 초과(\(Int(Self.destinationSendTimeoutSeconds))초) · 응답 없음 · \(name)")
+            self.updateActiveRouteText()
+        }
     }
 
     /// 현재 정차지 전송이 실패한 상태면 20초 간격으로 다시 보낸다.

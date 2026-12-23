@@ -205,6 +205,8 @@ struct DrivePrimaryButton: View {
     var tint: Color = DriveTheme.blue
     var enabled: Bool = true
     var showsProgress: Bool = false
+    /// 활성(탭 가능)이지만 흐리게 보여 줄 때. 차량 미연결처럼 탭하면 안내를 띄울 버튼에 쓴다(0.7.179).
+    var dimmed: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -227,13 +229,15 @@ struct DrivePrimaryButton: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .opacity(enabled || showsProgress ? 1 : 0.45)
+        .opacity(enabled || showsProgress ? (dimmed ? 0.45 : 1) : 0.45)
     }
 }
 
 /// 카드 안 보조 버튼 (회색). 강조 버튼 옆에 나란히 둔다(0.7.121).
 struct DriveSecondaryButton: View {
     let title: String
+    /// 활성(탭 가능)이지만 흐리게 보여 줄 때(차량 미연결 — 탭하면 안내). 0.7.179.
+    var dimmed: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -248,6 +252,7 @@ struct DriveSecondaryButton: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
+        .opacity(dimmed ? 0.45 : 1)
     }
 }
 

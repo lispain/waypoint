@@ -675,6 +675,8 @@ struct DestinationView: View {
             .sheet(item: $pendingRoutePlan) { pending in
                 RouteCompareSheet(pending: pending,
                                   nativeAppKey: model.kakaoNativeKey,
+                                  vehicleConnected: vehicleConnected,
+                                  isSendingDestination: model.isSendingDestination,
                                   onSend: { option in
                     pendingRoutePlan = nil
                     model.sendRoute(waypoints: option.mergedWaypoints, final: pending.finalStop,
@@ -1240,8 +1242,9 @@ struct DestinationView: View {
             }
             DrivePrimaryButton(title: sendButtonTitle,
                                tint: DriveTheme.blue,
-                               enabled: finalStop != nil && !model.isSendingDestination && !planningAutoRoute,
-                               showsProgress: showsRoutePlanningProgress) {
+                               enabled: sendButtonEnabled,
+                               showsProgress: showsRoutePlanningProgress,
+                               dimmed: sendButtonDimmed) {
                 guard let finalStop else { return }
                 sendWithOptionalAutoRoute(finalStop: finalStop)
             }
@@ -1340,18 +1343,41 @@ struct DestinationView: View {
         autoRouteWaypoints && finalStop != nil && planningAutoRoute
     }
 
+    /// 차량 BLE 연결 상태. 끊겨 있어도 `경로 확인`(추천경로 ON)은 지도 팝업만 띄우므로 누를 수 있고,
+    /// 실제 전송 버튼은 흐리게 보이되 탭하면 "차량이 연결되어 있지 않아요" 안내를 띄운다(0.7.179).
+    private var vehicleConnected: Bool { model.service.status == .connected }
+
+    private static let vehicleNotConnectedMessage = "차량이 연결되어 있지 않아요"
+
+    /// 메인 전송 버튼 활성 여부.
+    /// - 추천경로 ON(`경로 확인`): 계산 중만 막고, 차량 연결·전송 중 표시(isSendingDestination)와
+    ///   무관하게 지도 팝업을 연다(0.7.179 — 전송 표시가 남아 버튼이 잠기던 문제 수정).
+    /// - 추천경로 OFF(바로 전송): 실제 전송 중일 때만 막는다. 차량 미연결이면 흐리게 표시하되 탭은 받는다.
+    private var sendButtonEnabled: Bool {
+        guard finalStop != nil else { return false }
+        if autoRouteWaypoints { return !planningAutoRoute }
+        return !model.isSendingDestination
+    }
+
+    /// 차량이 연결되지 않았을 때 추천경로 OFF 전송 버튼을 흐리게 표시한다(탭은 받아 안내).
+    private var sendButtonDimmed: Bool {
+        !autoRouteWaypoints && !vehicleConnected
+    }
+
     /// 전송 버튼 동작(0.7.157, 0.7.161). 추천경로 자동 등록이 켜져 있으면 카카오 추천경로를 받아
     /// 중간 경유지를 끼워 넣어 추천경로 확인 팝업을 띄운다. 건너뛰는 경우에는 원래 경로 그대로
     /// 보내고, 왜 건너뛰었는지 한 줄 토스트로 알려 준다.
     private func sendWithOptionalAutoRoute(finalStop: StopDraft) {
         let manualWaypoints = waypoints
         guard autoRouteWaypoints else {
+            guard vehicleConnected else { showRouteToast(Self.vehicleNotConnectedMessage); return }
             model.sendRoute(waypoints: manualWaypoints, final: finalStop,
                             purpose: .personal, autoSwitch: autoSwitch,
                             autoSwitchKm: autoSwitchKm)
             return
         }
         guard !model.kakaoKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard vehicleConnected else { showRouteToast(Self.vehicleNotConnectedMessage); return }
             model.sendRoute(waypoints: manualWaypoints, final: finalStop,
                             purpose: .personal, autoSwitch: autoSwitch,
                             autoSwitchKm: autoSwitchKm)
@@ -1360,6 +1386,7 @@ struct DestinationView: View {
             return
         }
         guard let origin = model.lastPhoneLocation else {
+            guard vehicleConnected else { showRouteToast(Self.vehicleNotConnectedMessage); return }
             model.sendRoute(waypoints: manualWaypoints, final: finalStop,
                             purpose: .personal, autoSwitch: autoSwitch,
                             autoSwitchKm: autoSwitchKm)
@@ -1369,6 +1396,7 @@ struct DestinationView: View {
         }
         // 수동 경유지가 최대 5개면 자동 경유지 자리가 없으므로 API 호출 전에 알리고 보낸다.
         guard manualWaypoints.count < 5 else {
+            guard vehicleConnected else { showRouteToast(Self.vehicleNotConnectedMessage); return }
             model.sendRoute(waypoints: manualWaypoints, final: finalStop,
                             purpose: .personal, autoSwitch: autoSwitch,
                             autoSwitchKm: autoSwitchKm)
@@ -3339,12 +3367,19 @@ struct RouteCompareSheet: View {
     var pending: PendingRoutePlan
     /// 설정에 입력한 카카오 네이티브 앱 키. 팝업 지도(KNSDK)를 초기화할 때 쓴다.
     var nativeAppKey: String = ""
+    /// 차량 BLE 연결 상태(0.7.179). 끊겨 있으면 전송 버튼을 흐리게 표시하고 탭 시 안내만 띄운다.
+    var vehicleConnected: Bool = true
+    /// 실제 전송 중인지(중복 전송 방지). 0.7.179.
+    var isSendingDestination: Bool = false
     var onSend: (KakaoRecommendedRoutePlanner.RouteOption) -> Void
     var onSendWithoutAuto: () -> Void
     var onCancel: () -> Void
 
     /// 사용자가 카드로 고른 후보 id. nil이면 기본 선택(소요 시간이 더 짧은 쪽).
     @State private var selectedID: String?
+    /// 차량 미연결 상태에서 전송 버튼을 눌렀을 때 버튼 위에 보여 줄 안내 배너.
+    @State private var sendNotice: String?
+    @State private var sendNoticeSeq = 0
 
     private var selectedOption: KakaoRecommendedRoutePlanner.RouteOption {
         if let selectedID, let picked = pending.option(id: selectedID) { return picked }
@@ -3408,10 +3443,37 @@ struct RouteCompareSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             VStack(spacing: 8) {
-                DrivePrimaryButton(title: "이 경로로 전송", tint: DriveTheme.blue, enabled: true) {
+                if let sendNotice {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(DriveTheme.orange)
+                        Text(sendNotice)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(DriveTheme.textPrimary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(DriveTheme.cardRaised)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(DriveTheme.stroke, lineWidth: 1))
+                    .transition(.opacity)
+                }
+                DrivePrimaryButton(title: "이 경로로 전송", tint: DriveTheme.blue,
+                                   enabled: !isSendingDestination,
+                                   dimmed: !vehicleConnected) {
+                    guard vehicleConnected else {
+                        showSendNotice("차량이 연결되어 있지 않아요")
+                        return
+                    }
                     onSend(selectedOption)
                 }
-                DriveSecondaryButton(title: "경유지 없이 전송") {
+                DriveSecondaryButton(title: "경유지 없이 전송", dimmed: !vehicleConnected) {
+                    guard vehicleConnected else {
+                        showSendNotice("차량이 연결되어 있지 않아요")
+                        return
+                    }
                     onSendWithoutAuto()
                 }
                 DriveTextButton(title: "취소", tint: DriveTheme.textSecondary) {
@@ -3422,6 +3484,17 @@ struct RouteCompareSheet: View {
         .padding(18)
         .background(DriveTheme.background)
         .environment(\.colorScheme, .dark)
+    }
+
+    /// 차량 미연결 안내 배너를 3초 동안 보여 준다(0.7.179).
+    private func showSendNotice(_ text: String) {
+        sendNoticeSeq += 1
+        let seq = sendNoticeSeq
+        withAnimation(.easeInOut(duration: 0.18)) { sendNotice = text }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+            guard sendNoticeSeq == seq else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { sendNotice = nil }
+        }
     }
 
     /// 주황 핀 안내 문구. 자동 경유지가 없으면(갈라진 구간에 안전 지점 없음) 그 안내를 그대로 보여 준다.
