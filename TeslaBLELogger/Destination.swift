@@ -1201,9 +1201,9 @@ struct DestinationView: View {
             if finalStop != nil {
                 DriveCard(spacing: 12) {
                     DriveToggleRow(title: "카카오 추천경로로 경유지 자동 등록",
-                                   subtitle: "추천경로 중간 지점 최대 2곳을 경유지로 자동 등록해요. 고속도로상 경유지는 기본 5km 전에 전환하며, 가까운 목적지에서는 등록하지 않아요",
+                                   subtitle: "테슬라가 알아서 잡은 길 말고, 카카오내비가 추천한 길로 가게 만드는 기능입니다. 추천경로 중간 지점 최대 2곳을 경유지로 자동 등록해요",
                                    isOn: $autoRouteWaypoints)
-                    Text("경유지를 넣은 경로가 원래 추천경로보다 3분 또는 5% 이상 늦어지면 그 지점은 버려요. 추천경로가 좋은지 판단하는 게 아니라, 경유지가 반대편 차선이나 옆길에 잘못 찍혀 차가 돌아가게 되는 걸 막기 위한 확인이에요.")
+                    Text("경유지를 넣었을 때 도착 시간이 원래 추천경로보다 3분 또는 5% 이상 늦어지면, 그 지점은 버리고 다른 위치로 다시 시도합니다. 추천경로가 좋은지 판단하는 게 아닙니다. 경유지가 반대편 차선이나 옆길에 잘못 찍혀 차가 돌아가는 걸 막기 위한 확인입니다.")
                         .font(.system(size: 12))
                         .foregroundStyle(DriveTheme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -2433,7 +2433,7 @@ struct RouteCompareSheet: View {
                     RoundedRectangle(cornerRadius: 2)
                         .fill(Color.gray)
                         .frame(width: 22, height: 5)
-                    Text("원래 경로")
+                    Text("자동 경유지 없이 카카오가 계산한 길")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(DriveTheme.textPrimary)
                     Spacer(minLength: 6)
@@ -2446,7 +2446,7 @@ struct RouteCompareSheet: View {
                     RoundedRectangle(cornerRadius: 2)
                         .fill(DriveTheme.blue)
                         .frame(width: 22, height: 5)
-                    Text("카카오 추천경로 (자동 경유지 적용)")
+                    Text("자동 경유지 넣은 추천경로")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(DriveTheme.textPrimary)
                     Spacer(minLength: 6)
@@ -2462,6 +2462,10 @@ struct RouteCompareSheet: View {
                         .font(.system(size: 13))
                         .foregroundStyle(DriveTheme.textSecondary)
                 }
+                Text("회색 선은 테슬라 길이 아니라, 자동 경유지 없이 카카오가 계산한 길입니다. 파란 선은 자동 경유지를 넣은 추천경로입니다. 두 선을 비교하는 건 경유지 때문에 길이 이상하게 돌아가지 않는지 확인하기 위한 것입니다.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
