@@ -2225,6 +2225,10 @@ struct CommuteRouteSheet: View {
 /// - 전체 경로가 12km 미만이면 등록하지 않는다(가까운 목적지에서는 경유지가 방해).
 /// - 분기점·출구·교차로 등 안내 지점 800m 안쪽은 피하고, 직선 구간(전후 300m 방위 변화
 ///   작음)과 같은 도로명이 이어지는 구간을 우선한다.
+/// - 두 후보 경로(RECOMMEND·TIME)가 모두 계산되면 조건 없이 두 후보를 함께 표시한다.
+///   1km 이상 갈라지면 각 후보의 자동 경유지를 다른 후보와 가장 크게 벌어지는 구간
+///   (max lateral separation)에 우선 배치해 차가 실제로 서로 다른 길로 가게 하고,
+///   1km 미만이면 기존 위치 비율 방식으로 뽑는다.
 /// - 고속도로 구간 지점이 있으면 자동 전환 거리 기본값을 5km로 넉넉히 잡는다.
 /// - 경유지를 넣은 경로의 도착 시간(소요시간)이 원래 경로보다 일정 이상
 ///   (3분 또는 5% 중 큰 값) 늦어지면 그 지점 조합을 버리고, 지점 1곳만으로 다시
@@ -2288,8 +2292,18 @@ enum KakaoRecommendedRoutePlanner {
     private static let twoPointRouteM: Double = 30_000
     private static let guideAvoidM: Double = 800
     private static let endAvoidM: Double = 3_000
-    /// 두 후보의 자동 경유지 좌표가 이 거리(300m) 안이면 같은 지점으로 본다.
-    private static let duplicateWaypointM: Double = 300
+    /// 두 후보 경로가 이 거리(m) 이상 벌어지면 서로 다른 길로 보고 둘 다 표시한다.
+    private static let divergentMinSepM: Double = 1_000
+    /// 갈라진 구간 경유지 후보에서 출발지·목적지로부터 피할 거리(m).
+    private static let divergentEndAvoidM: Double = 1_500
+    /// 갈라진 구간 후보가 다른 경로와 떨어져 있어야 할 최소 거리(m).
+    private static let divergentMinDistM: Double = 500
+    /// 갈라진 구간 1순위와 2순위 경유지 사이 최소 간격(m).
+    private static let divergentSpacingM: Double = 4_000
+    /// 갈라진 구간 후보가 부족할 때 안내 지점 여백을 완화한 거리(m).
+    private static let relaxedGuideAvoidM: Double = 300
+    /// 경로 비교(이격 거리·갈라진 구간)용 샘플 최대 점수.
+    private static let comparisonSampleCount: Int = 250
     /// 고속도로 경유지로 볼 도로 이름 키워드.
     private static let highwayRoadKeywords = [
         "고속도로", "자동차전용", "순환", "올림픽대로", "강변북로", "자유로", "간선도로"
@@ -2321,13 +2335,24 @@ enum KakaoRecommendedRoutePlanner {
         let longest = max(recommendBase?.distanceM ?? 0, timeBase?.distanceM ?? 0)
         guard longest >= minRouteM else { return .tooShort }
 
+        // 두 후보가 모두 받아지면 지도에서 가장 크게 갈라지는 거리(최대 이격 거리)를 잰다.
+        // 1km 이상 갈라지면 서로를 other로 넘겨 각자 갈라지는 구간에 경유지를 우선 배치한다.
+        // 두 후보가 성공한 경우에는 조건 없이 둘 다 표시한다(중복 합치기 없음).
+        let diverges: Bool = {
+            guard let recommendBase, let timeBase else { return false }
+            return maxSeparation(between: recommendBase, and: timeBase) >= divergentMinSepM
+        }()
+
         // 후보별 자동 경유지 추출·검증도 병렬로 진행한다.
+        // 1km 미만이면(같은 길로 봐도) 기존 위치 비율 방식으로 각 후보의 자동 경유지를 뽑는다.
         async let recommendTask = option(for: recommendBase, priority: "RECOMMEND",
+                                         other: diverges ? timeBase : nil,
                                          originLat: originLat, originLon: originLon,
                                          manualWaypoints: manualWaypoints, final: final,
                                          apiKey: key, autoSwitchKm: autoSwitchKm,
                                          highwayAutoSwitchKm: highwayAutoSwitchKm)
         async let timeTask = option(for: timeBase, priority: "TIME",
+                                    other: diverges ? recommendBase : nil,
                                     originLat: originLat, originLon: originLon,
                                     manualWaypoints: manualWaypoints, final: final,
                                     apiKey: key, autoSwitchKm: autoSwitchKm,
@@ -2337,12 +2362,9 @@ enum KakaoRecommendedRoutePlanner {
         let built = [recommendOption, timeOption].compactMap { $0 }
         guard !built.isEmpty else { return .failed }
 
-        // 중복 경로 정리: 자동 경유지 좌표가 거의 같으면
-        // RECOMMEND 1개만 남긴다(라벨: "추천 (큰길 우선)").
-        var options = built
-        if options.count == 2, isDuplicate(options[0], options[1]) {
-            options = [options[0]]
-        }
+        // 두 후보를 성공한 만큼 그대로 보여 준다. 자동 경유지가 가까워도 합치지 않는다.
+        // 한쪽 계산·시간 검증이 실패해 1개만 만들어진 경우에만 1개가 표시된다.
+        let options = built
         // 기본 선택은 소요 시간이 더 짧은 쪽. 같으면 먼저 들어온 RECOMMEND.
         let defaultID = options.reduce(options[0]) { best, item in
             item.durationSeconds < best.durationSeconds ? item : best
@@ -2355,7 +2377,10 @@ enum KakaoRecommendedRoutePlanner {
 
     /// 후보 경로 1개에서 자동 경유지(최대 2곳)를 뽑고, 자동 경유지를 끼운 경로를 다시 받아
     /// 도착 시간 증가를 검증한다. 성공하면 RouteOption을 돌려준다.
+    /// `other`가 있으면(두 후보가 1km 이상 갈라졌을 때) 그 후보와 가장 크게 벌어지는
+    /// 구간의 지점을 1순위로 먼저 검증한다.
     private static func option(for base: RouteData?, priority: String,
+                               other: RouteData?,
                                originLat: Double, originLon: Double,
                                manualWaypoints: [StopDraft], final: StopDraft,
                                apiKey: String,
@@ -2363,13 +2388,39 @@ enum KakaoRecommendedRoutePlanner {
                                highwayAutoSwitchKm: Double) async -> RouteOption? {
         guard let base, base.distanceM >= minRouteM else { return nil }
         let wanted = base.distanceM >= twoPointRouteM ? 2 : 1
-        // 후보 위치 비율 조합을 순서대로 시도한다. 시간 검증에 걸리면 다음 조합으로 넘어간다.
-        let fractionSets: [[Double]] = wanted == 2
-            ? [[1.0 / 3.0, 2.0 / 3.0], [0.25, 0.6], [0.4, 0.75], [0.5]]
-            : [[0.5], [0.4], [0.6]]
         let timeBudget = max(180.0, base.durationSec * 0.05)
         let slots = max(0, 5 - manualWaypoints.count)
 
+        // 시도할 자동 경유지 지점 조합 목록. 위에서부터 순서대로 시간 검증한다.
+        var candidateSets: [[(alongM: Double, lat: Double, lon: Double, road: String)]] = []
+
+        // 1순위: 두 후보가 갈라지는 구간(다른 후보와 가장 크게 벌어지는 곳)의 지점.
+        if let other {
+            let primary = pickDivergentCandidate(in: base, other: other,
+                                                 guideMarginM: guideAvoidM)
+                ?? pickDivergentCandidate(in: base, other: other,
+                                          guideMarginM: relaxedGuideAvoidM)
+            if let primary {
+                if base.distanceM >= twoPointRouteM, slots >= 2 {
+                    // 긴 경로는 갈라지는 구간과 기존 위치 비율(2/3 또는 1/3, 4km 이상 떨어진 곳)을
+                    // 조합해 먼저 검증한다.
+                    for fraction in [2.0 / 3.0, 1.0 / 3.0] {
+                        guard let second = pickCandidate(in: base, targetM: base.distanceM * fraction,
+                                                         excluding: [primary.alongM],
+                                                         excludingM: divergentSpacingM) else { continue }
+                        candidateSets.append([primary, second].sorted { $0.alongM < $1.alongM })
+                    }
+                }
+                // 2곳 조합이 실패해도 갈라지는 구간 1곳만으로 다시 검증한다.
+                candidateSets.append([primary])
+            }
+        }
+
+        // 기존 후보 위치 비율 조합. 갈라지는 구간 지점이 없거나 모두 검증에 실패하면
+        // 이 방식으로 안전하게 대체한다. 시간 검증에 걸리면 다음 조합으로 넘어간다.
+        let fractionSets: [[Double]] = wanted == 2
+            ? [[1.0 / 3.0, 2.0 / 3.0], [0.25, 0.6], [0.4, 0.75], [0.5]]
+            : [[0.5], [0.4], [0.6]]
         for fractions in fractionSets {
             var chosen: [(alongM: Double, lat: Double, lon: Double, road: String)] = []
             var ok = true
@@ -2382,7 +2433,10 @@ enum KakaoRecommendedRoutePlanner {
             }
             guard ok, !chosen.isEmpty else { continue }
             chosen.sort { $0.alongM < $1.alongM }
+            candidateSets.append(chosen)
+        }
 
+        for chosen in candidateSets {
             // 자동 경유지를 끼운 전체 순서로 다시 길찾기를 받아 시간 증가를 검증한다.
             let merged = mergedPlaces(manual: manualWaypoints, auto: chosen, base: base)
             guard let check = await fetch(originLat: originLat, originLon: originLon,
@@ -2436,19 +2490,6 @@ enum KakaoRecommendedRoutePlanner {
         return nil
     }
 
-    /// RECOMMEND와 TIME이 사실상 같은 경로인지 판단한다.
-    /// 자동 경유지 좌표가 거의 동일(개수 같고 각각 300m 이내)하면 중복.
-    /// 거리·시간만 비슷하다고 합치지 않는다(길 모양이 달라도 합쳐지는 버그 방지).
-    private static func isDuplicate(_ a: RouteOption, _ b: RouteOption) -> Bool {
-        guard !a.autoWaypoints.isEmpty,
-              a.autoWaypoints.count == b.autoWaypoints.count else { return false }
-        return zip(a.autoWaypoints, b.autoWaypoints).allSatisfy { lhs, rhs in
-            CLLocation(latitude: lhs.place.latitude, longitude: lhs.place.longitude)
-                .distance(from: CLLocation(latitude: rhs.place.latitude, longitude: rhs.place.longitude))
-                <= duplicateWaypointM
-        }
-    }
-
     /// 수동 경유지 구간 경계를 기준으로 자동 경유지가 들어갈 삽입 위치를 정한다.
     private static func mergedPlaces(manual: [StopDraft],
                                      auto: [(alongM: Double, lat: Double, lon: Double, road: String)],
@@ -2476,7 +2517,8 @@ enum KakaoRecommendedRoutePlanner {
 
     /// 목표 거리 근처에서 안내 지점을 피하고 직선·같은 도로 구간인 점을 고른다.
     private static func pickCandidate(in route: RouteData, targetM: Double,
-                                      excluding: [Double])
+                                      excluding: [Double],
+                                      excludingM: Double = 5_000)
         -> (alongM: Double, lat: Double, lon: Double, road: String)? {
         var best: (score: Double, alongM: Double, lat: Double, lon: Double, road: String)?
         for point in route.points {
@@ -2485,7 +2527,7 @@ enum KakaoRecommendedRoutePlanner {
             guard abs(along - targetM) < route.distanceM * 0.18 else { continue }
             if route.guideAlongM.contains(where: { abs($0 - along) < guideAvoidM }) { continue }
             if route.sectionBoundsM.contains(where: { abs($0 - along) < endAvoidM }) { continue }
-            if excluding.contains(where: { abs($0 - along) < 5_000 }) { continue }
+            if excluding.contains(where: { abs($0 - along) < excludingM }) { continue }
             let road = roadName(in: route, at: along)
             var score = abs(along - targetM)
             // 같은 도로명이 전후 500m 이어지면 가산점(점수 차감).
@@ -2505,6 +2547,116 @@ enum KakaoRecommendedRoutePlanner {
         }
         guard let best else { return nil }
         return (best.alongM, best.lat, best.lon, best.road)
+    }
+
+    /// 두 후보 경로가 갈라지는 구간에서 자동 경유지 지점(1순위)을 고른다.
+    /// 출발지·목적지 1.5km 안쪽과 안내 지점(분기·출구·교차로) 여백 안쪽은 피하고,
+    /// 다른 경로와의 최소 거리가 큰(최대값에 가까운) 지점을 우선한다. 직선 구간과
+    /// 같은 도로명이 이어지는 지점에 가산점을 준다.
+    private static func pickDivergentCandidate(in base: RouteData, other: RouteData,
+                                               guideMarginM: Double,
+                                               excluding: [Double] = [])
+        -> (alongM: Double, lat: Double, lon: Double, road: String)? {
+        let otherSamples = sampledPoints(other, maxCount: comparisonSampleCount)
+        guard !otherSamples.isEmpty else { return nil }
+        var eligible: [(alongM: Double, lat: Double, lon: Double, dist: Double)] = []
+        for point in sampledPoints(base, maxCount: comparisonSampleCount) {
+            let along = point.alongM
+            guard along > divergentEndAvoidM, along < base.distanceM - divergentEndAvoidM else { continue }
+            if base.guideAlongM.contains(where: { abs($0 - along) < guideMarginM }) { continue }
+            if base.sectionBoundsM.contains(where: { abs($0 - along) < endAvoidM }) { continue }
+            if excluding.contains(where: { abs($0 - along) < divergentSpacingM }) { continue }
+            let distance = minDistanceToRoute(lat: point.lat, lon: point.lon, samples: otherSamples)
+            eligible.append((along, point.lat, point.lon, distance))
+        }
+        guard !eligible.isEmpty else { return nil }
+        // 다른 경로와 500m 이상 떨어진 지점이 있으면 그 지점들 중에서, 없으면 가장 먼 지점을 기준으로 고른다.
+        let wellSeparated = eligible.filter { $0.dist >= divergentMinDistM }
+        let pool = wellSeparated.isEmpty ? eligible : wellSeparated
+        let reference = pool.map(\.dist).max() ?? 0
+        guard reference > 0 else { return nil }
+        var best: (score: Double, alongM: Double, lat: Double, lon: Double, road: String)?
+        for point in pool {
+            let road = roadName(in: base, at: point.alongM)
+            var score = reference - point.dist
+            // 같은 도로명이 전후 500m 이어지면 가산점(점수 차감).
+            if !road.isEmpty,
+               roadName(in: base, at: point.alongM - 500) == road,
+               roadName(in: base, at: point.alongM + 500) == road {
+                score -= 1_500
+            }
+            // 전후 300m 방위 변화가 크면(커브·분기 근처) 감점한다.
+            if let before = pointAt(in: base, alongM: point.alongM - 300),
+               let after = pointAt(in: base, alongM: point.alongM + 300) {
+                let turn = bearingChange(before: before, mid: (point.lat, point.lon), after: after)
+                if turn > 25 { score += 3_000 } else if turn > 12 { score += 1_000 }
+            }
+            if best == nil || score < best!.score {
+                best = (score, point.alongM, point.lat, point.lon, road)
+            }
+        }
+        guard let best else { return nil }
+        return (best.alongM, best.lat, best.lon, best.road)
+    }
+
+    /// 두 경로가 지도에서 가장 크게 갈라지는 거리(m) = 최대 이격 거리.
+    /// 경로 A의 샘플 점마다 경로 B의 샘플 점까지 최소 거리를 구해 그 최대값(sepA)을 잡고,
+    /// B에서 A까지 같은 방식으로 구한 값(sepB)과 비교해 큰 쪽을 돌려준다.
+    private static func maxSeparation(between a: RouteData, and b: RouteData) -> Double {
+        let aSamples = sampledPoints(a, maxCount: comparisonSampleCount)
+        let bSamples = sampledPoints(b, maxCount: comparisonSampleCount)
+        guard !aSamples.isEmpty, !bSamples.isEmpty else { return 0 }
+        func peak(from source: [(lat: Double, lon: Double, alongM: Double)],
+                  to target: [(lat: Double, lon: Double, alongM: Double)]) -> Double {
+            var result = 0.0
+            for point in source {
+                let distance = minDistanceToRoute(lat: point.lat, lon: point.lon, samples: target)
+                if distance > result { result = distance }
+            }
+            return result
+        }
+        return max(peak(from: aSamples, to: bSamples), peak(from: bSamples, to: aSamples))
+    }
+
+    /// 경로 정점을 비교용으로 최대 `comparisonSampleCount`개까지 고르게 솎아 낸다.
+    private static func sampledPoints(_ route: RouteData, maxCount: Int)
+        -> [(lat: Double, lon: Double, alongM: Double)] {
+        let points = route.points
+        guard maxCount > 1, points.count > maxCount else { return points }
+        let stride = Double(points.count - 1) / Double(maxCount - 1)
+        var result: [(lat: Double, lon: Double, alongM: Double)] = []
+        result.reserveCapacity(maxCount + 1)
+        for index in 0..<maxCount {
+            let picked = points[min(points.count - 1, Int((Double(index) * stride).rounded()))]
+            if let last = result.last, last.alongM == picked.alongM { continue }
+            result.append(picked)
+        }
+        if let last = points.last, result.last?.alongM != last.alongM { result.append(last) }
+        return result
+    }
+
+    /// 한 지점에서 다른 경로 샘플 점들까지의 최소 직선 거리(m).
+    private static func minDistanceToRoute(lat: Double, lon: Double,
+                                           samples: [(lat: Double, lon: Double, alongM: Double)]) -> Double {
+        var best = Double.greatestFiniteMagnitude
+        for sample in samples {
+            let distance = straightDistanceM(lat1: lat, lon1: lon, lat2: sample.lat, lon2: sample.lon)
+            if distance < best { best = distance }
+        }
+        return best == Double.greatestFiniteMagnitude ? 0 : best
+    }
+
+    /// 두 좌표 사이 직선 거리(m).
+    private static func straightDistanceM(lat1: Double, lon1: Double,
+                                          lat2: Double, lon2: Double) -> Double {
+        let earthRadius = 6_371_000.0
+        let phi1 = lat1 * .pi / 180
+        let phi2 = lat2 * .pi / 180
+        let dPhi = (lat2 - lat1) * .pi / 180
+        let dLambda = (lon2 - lon1) * .pi / 180
+        let h = sin(dPhi / 2) * sin(dPhi / 2)
+            + cos(phi1) * cos(phi2) * sin(dLambda / 2) * sin(dLambda / 2)
+        return 2 * earthRadius * atan2(sqrt(h), sqrt(max(0, 1 - h)))
     }
 
     private static func roadName(in route: RouteData, at alongM: Double) -> String {
@@ -2640,7 +2792,7 @@ struct RouteCandidateOverlay: Identifiable {
 }
 
 /// 카카오 추천경로(추천·최단 시간)를 지도에서 비교·선택하는 팝업.
-/// 선택한 카드의 경로는 파란 실선, 다른 후보는 옅은 회색 실선으로 함께 보여 준다.
+/// 선택한 카드의 경로는 파란 실선, 다른 후보는 연보라(#BF5AF2) 실선으로 함께 보여 준다.
 /// 주황 핀은 선택한 경로의 자동 경유지, 빨강 핀은 최종 목적지다.
 struct RouteCompareSheet: View {
     var pending: PendingRoutePlan
@@ -2704,7 +2856,7 @@ struct RouteCompareSheet: View {
                         .foregroundStyle(DriveTheme.textSecondary)
                 }
                 Text(pending.options.count > 1
-                     ? "파란 선은 선택한 카카오 경로이고 회색 선은 다른 후보입니다. 테슬라가 잡은 길이 아니며, 경유지 때문에 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다."
+                     ? "파란 선은 선택한 카카오 경로이고 연보라 선은 다른 후보입니다. 테슬라가 잡은 길이 아니며, 경유지 때문에 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다."
                      : "파란 선은 자동 경유지를 넣은 카카오 추천경로입니다. 테슬라가 잡은 길이 아니며, 경유지 때문에 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다.")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textSecondary)
@@ -2798,7 +2950,7 @@ struct RouteCompareSheet: View {
     }
 }
 
-/// 선택한 경로(파란 실선)와 다른 후보(옅은 회색 실선), 자동 경유지(주황)·최종 목적지(빨강) 핀을
+/// 선택한 경로(파란 실선)와 다른 후보(연보라 실선), 자동 경유지(주황)·최종 목적지(빨강) 핀을
 /// KNSDK 내장 지도(KNMapView)에 그린다. 카드를 탭해 선택이 바뀌면 선과 주황 핀만 즉시 다시 그린다.
 struct RouteCompareMapView: UIViewRepresentable {
     /// 비교할 후보 경로들(선택된 것 포함).
@@ -3002,7 +3154,7 @@ struct RouteCompareMapView: UIViewRepresentable {
             fallbackLabel = nil
         }
 
-        /// 비선택 후보(옅은 회색)·선택 경로(파란 실선)·자동 경유지 핀·최종 목적지 핀을 그리고
+        /// 비선택 후보(연보라)·선택 경로(파란 실선)·자동 경유지 핀·최종 목적지 핀을 그리고
         /// 화면을 두 경로 모두 포함하도록 맞춘다.
         func applyRouteIfNeeded() {
             #if canImport(KNSDK)
@@ -3027,7 +3179,7 @@ struct RouteCompareMapView: UIViewRepresentable {
                 boundsPoints.append(contentsOf: points)
             }
 
-            // 비선택 후보: 옅은 회색·얇은 실선·낮은 zIndex로 먼저 그린다.
+            // 비선택 후보: 연보라(#BF5AF2, 투명도 0.80)·낮은 zIndex로 먼저 그린다.
             for candidate in parent.candidates where candidate.id != selectedID {
                 let points = pointsByID[candidate.id] ?? []
                 guard points.count > 1 else { continue }
@@ -3035,8 +3187,8 @@ struct RouteCompareMapView: UIViewRepresentable {
                 for point in points {
                     KNMapPolylineAddPoint(line, point)
                 }
-                line.lineColor = UIColor(white: 0.72, alpha: 0.45)
-                line.lineWidth = 3
+                line.lineColor = UIColor(red: 0.749, green: 0.353, blue: 0.949, alpha: 0.80)
+                line.lineWidth = 4.5
                 line.priority = 5
                 KNMapAddPolyline(map, line)
             }
