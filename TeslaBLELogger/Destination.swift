@@ -2288,9 +2288,6 @@ enum KakaoRecommendedRoutePlanner {
     private static let twoPointRouteM: Double = 30_000
     private static let guideAvoidM: Double = 800
     private static let endAvoidM: Double = 3_000
-    /// 두 후보를 같은 경로로 보는 기준: 거리 500m·시간 120초 이내.
-    private static let duplicateDistanceM: Double = 500
-    private static let duplicateDurationSec: Double = 120
     /// 두 후보의 자동 경유지 좌표가 이 거리(300m) 안이면 같은 지점으로 본다.
     private static let duplicateWaypointM: Double = 300
     /// 고속도로 경유지로 볼 도로 이름 키워드.
@@ -2340,7 +2337,7 @@ enum KakaoRecommendedRoutePlanner {
         let built = [recommendOption, timeOption].compactMap { $0 }
         guard !built.isEmpty else { return .failed }
 
-        // 중복 경로 정리: 거리·시간이 거의 같거나 자동 경유지 좌표가 거의 같으면
+        // 중복 경로 정리: 자동 경유지 좌표가 거의 같으면
         // RECOMMEND 1개만 남긴다(라벨: "추천 (큰길 우선)").
         var options = built
         if options.count == 2, isDuplicate(options[0], options[1]) {
@@ -2440,11 +2437,9 @@ enum KakaoRecommendedRoutePlanner {
     }
 
     /// RECOMMEND와 TIME이 사실상 같은 경로인지 판단한다.
-    /// 거리 500m·시간 120초 이내이거나, 자동 경유지 좌표가 거의 동일(개수 같고 각각 300m 이내)하면 중복.
+    /// 자동 경유지 좌표가 거의 동일(개수 같고 각각 300m 이내)하면 중복.
+    /// 거리·시간만 비슷하다고 합치지 않는다(길 모양이 달라도 합쳐지는 버그 방지).
     private static func isDuplicate(_ a: RouteOption, _ b: RouteOption) -> Bool {
-        let metricsClose = abs(a.distanceMeters - b.distanceMeters) <= duplicateDistanceM
-            && abs(a.durationSeconds - b.durationSeconds) <= duplicateDurationSec
-        if metricsClose { return true }
         guard !a.autoWaypoints.isEmpty,
               a.autoWaypoints.count == b.autoWaypoints.count else { return false }
         return zip(a.autoWaypoints, b.autoWaypoints).allSatisfy { lhs, rhs in
@@ -2708,7 +2703,9 @@ struct RouteCompareSheet: View {
                         .font(.system(size: 13))
                         .foregroundStyle(DriveTheme.textSecondary)
                 }
-                Text("파란 선은 선택한 카카오 경로이고 회색 선은 다른 후보입니다. 테슬라가 잡은 길이 아니며, 경유지 때문에 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다.")
+                Text(pending.options.count > 1
+                     ? "파란 선은 선택한 카카오 경로이고 회색 선은 다른 후보입니다. 테슬라가 잡은 길이 아니며, 경유지 때문에 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다."
+                     : "파란 선은 자동 경유지를 넣은 카카오 추천경로입니다. 테슬라가 잡은 길이 아니며, 경유지 때문에 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다.")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
