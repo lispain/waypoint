@@ -403,8 +403,8 @@ JavaScript · 네이티브 · Admin 키가 아니어야 합니다.
 - 프로젝트/스킴 이름은 `TeslaBLELogger`,
   제품 이름(`PRODUCT_NAME`)은 `Waypoint`,
   번들 ID는 `com.lispain.waypoint`입니다.
-- 버전은 `MARKETING_VERSION 0.1.2` /
-  `CURRENT_PROJECT_VERSION 7`입니다.
+- 버전은 `MARKETING_VERSION 0.1.4` /
+  `CURRENT_PROJECT_VERSION 9`입니다.
 - 빌드(로컬):
 
   ```bash

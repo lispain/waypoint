@@ -59,8 +59,6 @@ struct StopDraft: Identifiable, Equatable, Codable {
     var isAutoRouteWaypoint: Bool? = nil
 
     var businessOn: Bool { isBusiness ?? (kind == .place && isClient) }
-    /// 업무용으로 켠 장소만 차계부 거래처 칸에 업체명이 들어간다.
-    /// 끈 경유지는 별도 표기 없이, 업무 경로면 거리만 포함된다(단순 경유).
     var effectiveIsClient: Bool { kind == .place && businessOn }
 
     mutating func setBusiness(_ on: Bool) {
@@ -78,10 +76,7 @@ struct StopDraft: Identifiable, Equatable, Codable {
     }
 }
 
-/// 전송 기록 한 건. 차계부 연동 규칙을 그대로 담는다.
-/// - 업무용만 차계부 기록 대상이다.
-/// - 거래처만 이름이 기록되고, 단순 경유는 거리만 포함된다.
-/// - 집/회사는 거래처 칸에 들어가지 않는다.
+/// 전송 기록 한 건. 최근 전송 목록과 주행 중 경유지 추가의 최종 목적지 복원에 쓴다.
 /// - stopIndex/stopCount로 경유지 순서를 복원할 수 있다.
 struct SendRecord: Identifiable, Codable {
     var id = UUID()
@@ -100,18 +95,9 @@ struct SendRecord: Identifiable, Codable {
     var longitude: Double
     var isClient: Bool
     var clientName: String
-    /// 내비 모드(KNNaviView) 안에서 직접 고른 목적지·경유지인지(0.7.118).
-    /// 차량 BLE로 보낸 기록이 아니라 앱 내비(KNSDK)가 경로의 기준이므로
-    /// 차 목적지와 어긋나도 앱 길안내·주행기록 연결을 지우지 않는다.
+    /// 구버전(드라이브로그 내비 모드)에서 저장된 기록과의 호환용 필드. 지금은 쓰지 않는다.
     var naviPicked: Bool? = nil
 
-    /// 차계부에 기록되는가 (업무용만).
-    var logbookIncluded: Bool { purpose == .business }
-    /// 차계부 거래처 칸에 들어가는 이름. 거래처가 아니면 빈칸.
-    var logbookClientName: String {
-        guard logbookIncluded, kind == .place, isClient else { return "" }
-        return clientName
-    }
     var address: String { roadAddress.isEmpty ? lotAddress : roadAddress }
     var place: DestinationPlace {
         DestinationPlace(name: placeName, roadAddress: roadAddress,
@@ -1463,7 +1449,6 @@ struct DestinationView: View {
         min(max(highwayWaypointAutoSwitchKm.rounded(), 2), 10)
     }
 
-
     // MARK: - 최근 전송
 
     private var recentSection: some View {
@@ -2504,7 +2489,7 @@ struct RouteCompareMapView: UIViewRepresentable {
     var recommended: [CLLocationCoordinate2D]
     var autoWaypoints: [CLLocationCoordinate2D]
     var destination: CLLocationCoordinate2D
-    /// KNSDK 초기화에 쓰는 카카오 네이티브 앱 키(설정에 입력한 값, KakaoSafety와 같은 키).
+    /// KNSDK 초기화에 쓰는 카카오 네이티브 앱 키(설정에 입력한 값).
     var nativeAppKey: String = ""
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -2618,8 +2603,6 @@ struct RouteCompareMapView: UIViewRepresentable {
                     self.fallbackLabel?.removeFromSuperview()
                     self.fallbackLabel = nil
                     self.retryCount = 0
-                    // 팝업이 먼저 초기화했으니 단속 안내 서비스가 같은 키로 다시 initialize하지 않게 기록한다.
-                    KakaoSafetyService.shared.noteInitializedExternally(key: key)
                     if let container {
                         self.attachIfNeeded(to: container)
                     }

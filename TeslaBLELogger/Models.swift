@@ -51,20 +51,3 @@ struct VehicleSample {
     var outsideTempC: Double? = nil
 }
 
-struct TripLeg: Identifiable, Codable {
-    var id: UUID
-    var vehicleName: String
-    var startAt: Date
-    var endAt: Date
-    var startLatitude: Double?
-    var startLongitude: Double?
-    var endLatitude: Double?
-    var endLongitude: Double?
-    var distanceKm: Double
-    var startBattery: Int?
-    var endBattery: Int?
-    var energyKwh: Double?
-    var rapidAccelCount: Int
-    var rapidDecelCount: Int
-    var speedingCount: Int
-}

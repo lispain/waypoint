@@ -37,9 +37,6 @@ targets:
         UIBackgroundModes:
           - bluetooth-central
           - location
-          - audio
-        NSSupportsLiveActivities: true
-        NSSupportsLiveActivitiesFrequentUpdates: true
         CFBundleURLTypes:
           # 아이폰 단축어·자동화용 (drivelog://start)
           - CFBundleTypeRole: Editor
@@ -60,10 +57,10 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.lispain.waypoint
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "0.1.3"
-        CURRENT_PROJECT_VERSION: "8"
+        MARKETING_VERSION: "0.1.4"
+        CURRENT_PROJECT_VERSION: "9"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # 카카오내비 풀 UI(KNNaviView) 헤더를 Swift에 노출
+        # 카카오내비 SDK(KNSDK) 지도 헤더를 Swift에 노출 (추천경로 비교 팝업용)
         SWIFT_OBJC_BRIDGING_HEADER: TeslaBLELogger/Bridging-Header.h
 schemes:
   TeslaBLELogger:
