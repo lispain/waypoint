@@ -31,10 +31,13 @@ struct SettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var showPairing = false
-    @State private var showPlaces = false
     @State private var showKakaoGuide = false
     @State private var showKakaoNativeGuide = false
     @State private var showGuide = false
+    /// 완료된 설정 카드를 펼쳤는지(false)·접었는지(true) 수동 조정. nil이면 완료 여부를 따른다.
+    @State private var permissionExpandedOverride: Bool?
+    @State private var vehicleExpandedOverride: Bool?
+    @State private var placesExpandedOverride: Bool?
     @State private var locationStatus: CLAuthorizationStatus = .notDetermined
     @State private var bluetoothAuth: CBManagerAuthorization = .notDetermined
 
@@ -43,11 +46,11 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     DriveScreenHeader(title: "설정", subtitle: "연결과 주소를 정해요")
+                    setupProgressCard
                     permissionSection
                     vehicleSection
                     placesSection
                     kakaoKeySection
-                    kakaoNativeKeySection
                     guideSection
                     legalSection
                 }
@@ -71,18 +74,75 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: 초기 설정 진행률
+
+    /// 필수 권한·차량 연결/페어링·집·회사 주소·카카오 REST 키 중 완료한 개수.
+    private var setupCompletedCount: Int {
+        [permissionsAllGood, vehicleSetupDone, placesReady, kakaoKeyEntered].filter { $0 }.count
+    }
+
+    /// 설정 탭 맨 위의 '초기 설정 진행률' 한 줄 카드(N / 4 완료).
+    private var setupProgressCard: some View {
+        let done = setupCompletedCount
+        return DriveCard(spacing: 0, padding: 14) {
+            HStack(spacing: 10) {
+                Text("초기 설정 진행률")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Spacer(minLength: 8)
+                Text("\(done) / 4 완료")
+                    .font(.system(size: 14, weight: .heavy))
+                    .foregroundStyle(done == 0 ? DriveTheme.orange : DriveTheme.green)
+            }
+        }
+    }
+
+    /// 접어 둔 설정 카드의 머리줄. 완료된 항목은 초록 '완료' 배지를 붙이고 기본으로 접어 둔다.
+    private func setupCardHeader(title: String, done: Bool, expanded: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(DriveTheme.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 8)
+            if done {
+                Text("완료")
+                    .font(.system(size: 12, weight: .heavy))
+                    .foregroundStyle(DriveTheme.green)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(DriveTheme.greenDeep.opacity(0.55))
+                    .clipShape(Capsule())
+            }
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(DriveTheme.textTertiary)
+                .rotationEffect(.degrees(expanded ? 90 : 0))
+        }
+        .contentShape(Rectangle())
+    }
+
     // MARK: 필수 권한 설정
 
-    /// 설정 탭 맨 위의 '필수 권한 설정' 카드.
+    /// 설정 탭의 '필수 권한 (위치 · 블루투스)' 카드.
     /// 백그라운드 경유지 자동 전환에는 위치 '항상 허용'과 블루투스 허용이 필수다.
+    /// 둘 다 허용되면 초록 '완료' 배지와 함께 한 줄로 접어 두고, 탭하면 펼쳐 수정할 수 있다.
     private var permissionSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DriveSectionTitle(text: "필수 권한 설정")
-            DriveCard(spacing: 12) {
+        let done = permissionsAllGood
+        let expanded = permissionExpandedOverride ?? !done
+        return DriveCard(spacing: 12) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { permissionExpandedOverride = !expanded }
+            } label: {
+                setupCardHeader(title: "필수 권한 (위치 · 블루투스)", done: done, expanded: expanded)
+            }
+            .buttonStyle(.plain)
+            if expanded {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "exclamationmark.shield.fill")
                         .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(permissionsAllGood ? DriveTheme.green : DriveTheme.orange)
+                        .foregroundStyle(done ? DriveTheme.green : DriveTheme.orange)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("경유지 자동 전환에 꼭 필요해요")
                             .font(.system(size: 16, weight: .bold))
@@ -126,12 +186,11 @@ struct SettingsView: View {
                     openSystemSettings()
                 }
             }
-            .overlay(
-                RoundedRectangle(cornerRadius: DriveTheme.radius, style: .continuous)
-                    .stroke((permissionsAllGood ? DriveTheme.green : DriveTheme.orange).opacity(0.4),
-                            lineWidth: 1)
-            )
         }
+        .overlay(
+            RoundedRectangle(cornerRadius: DriveTheme.radius, style: .continuous)
+                .stroke(DriveTheme.orange.opacity(done ? 0 : 0.4), lineWidth: 1)
+        )
     }
 
     private func refreshPermissionStatus() {
@@ -179,10 +238,19 @@ struct SettingsView: View {
 
     // MARK: 차량 연결
 
+    /// '차량 연결 · 자동 연결' 카드. VIN 등록과 키 저장이 끝났으면 초록 '완료' 배지와 함께 접는다.
     private var vehicleSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DriveSectionTitle(text: "차량 연결")
-            DriveCard(spacing: 14) {
+        let done = vehicleSetupDone
+        let expanded = vehicleExpandedOverride ?? !done
+        return DriveCard(spacing: 14) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { vehicleExpandedOverride = !expanded }
+            } label: {
+                setupCardHeader(title: "차량 연결 · 자동 연결", done: done, expanded: expanded)
+            }
+            .buttonStyle(.plain)
+            if expanded {
+                DriveHairline()
                 DriveInfoRow(title: "블루투스 (\(model.vehicleName))",
                              subtitle: model.vin.isEmpty ? "VIN을 넣고 키를 등록하세요" : "키 등록 완료 · 자동 연결") {
                     Text(bluetoothState.text)
@@ -255,69 +323,98 @@ struct SettingsView: View {
 
     // MARK: 집 / 회사 주소
 
+    /// '집 · 회사 주소' 카드. 둘 다 저장되면 초록 '완료' 배지와 함께 접고, 탭하면 주소 입력란을 펼친다.
     private var placesSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DriveSectionTitle(text: "집 / 회사 주소")
-            DriveCard(spacing: 14) {
-                DriveInfoRow(title: "집 / 회사 주소",
-                             subtitle: "주소만 넣으면 좌표를 찾아 채워요") {
-                    Text(placesReady ? "저장됨" : "설정 필요")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(placesReady ? DriveTheme.textPrimary : DriveTheme.orange)
-                }
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { showPlaces.toggle() }
-                } label: {
-                    DriveDisclosureRow(title: "주소 설정",
-                                       subtitle: "주소만 넣으면 좌표를 찾아 채워요",
-                                       isExpanded: showPlaces)
-                }
-                .buttonStyle(.plain)
-                if showPlaces {
-                    PlaceFieldsView(title: "집", name: $model.homeName, address: $model.homeAddress,
-                                    latitude: $model.homeLatitudeText, longitude: $model.homeLongitudeText)
-                    Divider().overlay(DriveTheme.stroke)
-                    PlaceFieldsView(title: "회사", name: $model.companyName, address: $model.companyAddress,
-                                    latitude: $model.companyLatitudeText, longitude: $model.companyLongitudeText)
-                }
+        let done = placesReady
+        let expanded = placesExpandedOverride ?? !done
+        return DriveCard(spacing: 14) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { placesExpandedOverride = !expanded }
+            } label: {
+                setupCardHeader(title: "집 · 회사 주소", done: done, expanded: expanded)
+            }
+            .buttonStyle(.plain)
+            if expanded {
+                DriveHairline()
+                PlaceFieldsView(title: "집", name: $model.homeName, address: $model.homeAddress,
+                                latitude: $model.homeLatitudeText, longitude: $model.homeLongitudeText)
+                Divider().overlay(DriveTheme.stroke)
+                PlaceFieldsView(title: "회사", name: $model.companyName, address: $model.companyAddress,
+                                latitude: $model.companyLatitudeText, longitude: $model.companyLongitudeText)
             }
         }
     }
 
-    // MARK: 카카오 REST API 키
+    // MARK: 카카오 API 키 (REST · 네이티브 한 카드)
 
+    /// REST API 키와 네이티브 앱 키(선택)를 한 카드로 묶는다.
+    /// 각 키의 상태 배지(입력됨 초록 / 미입력 주황)와 접이식 발급 방법 안내를 유지한다.
     private var kakaoKeySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DriveSectionTitle(text: "카카오 REST API 키")
-            DriveCard(spacing: 12) {
-                DriveInfoRow(title: "카카오 REST API 키",
-                             subtitle: model.kakaoKey.trimmingCharacters(in: .whitespaces).isEmpty
-                                ? "키를 넣으면 장소·주소 검색을 쓸 수 있어요"
-                                : "입력됨 · 장소·주소 검색") {
-                    Text(kakaoKeyState.text)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(kakaoKeyState.color)
-                }
-                SecureField("Kakao REST API 키", text: $model.kakaoKey)
-                    .autocorrectionDisabled()
-                    .driveField()
-                Text("목적지 검색과 주소로 좌표 찾기에 쓰는 키예요. 키는 이 폰에만 저장됩니다.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(DriveTheme.textSecondary)
-                DriveHairline()
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { showKakaoGuide.toggle() }
-                } label: {
-                    DriveDisclosureRow(title: "발급 방법 보기",
-                                       subtitle: "무료 · 약 2분 소요",
-                                       isExpanded: showKakaoGuide)
-                }
-                .buttonStyle(.plain)
-                if showKakaoGuide {
-                    kakaoGuide
-                }
+        DriveCard(spacing: 12) {
+            HStack(spacing: 8) {
+                Text("카카오 API 키")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Spacer(minLength: 8)
+                statusBadge(kakaoKeyCountState.text, kakaoKeyCountState.color)
+            }
+            DriveHairline()
+            DriveInfoRow(title: "REST API 키",
+                         subtitle: "장소 · 주소 검색 및 추천경로") {
+                statusBadge(kakaoKeyState.text, kakaoKeyState.color)
+            }
+            SecureField("Kakao REST API 키", text: $model.kakaoKey)
+                .autocorrectionDisabled()
+                .driveField()
+            Text("목적지 검색과 주소로 좌표 찾기에 쓰는 키예요. 키는 이 폰에만 저장됩니다.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textSecondary)
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { showKakaoGuide.toggle() }
+            } label: {
+                DriveDisclosureRow(title: "발급 방법 보기",
+                                   subtitle: "무료 · 약 2분 소요",
+                                   isExpanded: showKakaoGuide)
+            }
+            .buttonStyle(.plain)
+            if showKakaoGuide {
+                kakaoGuide
+            }
+            DriveHairline()
+            DriveInfoRow(title: "네이티브 앱 키 (선택)",
+                         subtitle: "팝업 지도 표시용 · 미입력 시 텍스트만") {
+                statusBadge(kakaoNativeKeyState.text, kakaoNativeKeyState.color)
+            }
+            SecureField("Kakao 네이티브 앱 키", text: $model.kakaoNativeKey)
+                .autocorrectionDisabled()
+                .driveField()
+            Text("추천경로 확인 팝업의 카카오 지도(KNSDK)를 그릴 때 쓰는 키예요. REST API 키와 다른 키라 따로 넣어야 해요. 키가 없으면 팝업에 설정 안내가 나오고 추천경로 정보는 아래에 그대로 보여요. 키는 이 폰에만 저장됩니다.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { showKakaoNativeGuide.toggle() }
+            } label: {
+                DriveDisclosureRow(title: "발급 방법 보기",
+                                   subtitle: "같은 카카오 앱에서 무료 · 약 3분 소요",
+                                   isExpanded: showKakaoNativeGuide)
+            }
+            .buttonStyle(.plain)
+            if showKakaoNativeGuide {
+                kakaoNativeGuide
             }
         }
+    }
+
+    /// 상태 배지(입력됨 초록 / 미입력 주황 등).
+    private func statusBadge(_ text: String, _ color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 12, weight: .heavy))
+            .foregroundStyle(color)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(color.opacity(0.18))
+            .clipShape(Capsule())
     }
 
     /// 카카오 REST API 키 발급 안내(접힘 기본). 개발자센터에서 REST API 키만 복사하면 된다.
@@ -362,44 +459,10 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 카카오 네이티브 앱 키 (추천경로 확인 팝업 지도)
+    // MARK: 카카오 네이티브 앱 키 발급 안내 (추천경로 확인 팝업 지도)
 
     /// 추천경로 확인 팝업의 카카오 지도(KNMapView)는 KNSDK 초기화에 네이티브 앱 키가 필요하다.
-    /// REST API 키와 별개 키라 따로 입력받는다.
-    private var kakaoNativeKeySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DriveSectionTitle(text: "카카오 네이티브 앱 키 (선택)")
-            DriveCard(spacing: 12) {
-                DriveInfoRow(title: "카카오 네이티브 앱 키",
-                             subtitle: model.kakaoNativeKey.trimmingCharacters(in: .whitespaces).isEmpty
-                                ? "키를 넣으면 추천경로 확인 팝업에 지도를 표시해요"
-                                : "입력됨 · 추천경로 확인 팝업 지도") {
-                    Text(kakaoNativeKeyState.text)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(kakaoNativeKeyState.color)
-                }
-                SecureField("Kakao 네이티브 앱 키", text: $model.kakaoNativeKey)
-                    .autocorrectionDisabled()
-                    .driveField()
-                Text("추천경로 확인 팝업의 카카오 지도(KNSDK)를 그릴 때 쓰는 키예요. REST API 키와 다른 키라 따로 넣어야 해요. 키가 없으면 팝업에 설정 안내가 나오고 추천경로 정보는 아래에 그대로 보여요. 키는 이 폰에만 저장됩니다.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(DriveTheme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                DriveHairline()
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { showKakaoNativeGuide.toggle() }
-                } label: {
-                    DriveDisclosureRow(title: "발급 방법 보기",
-                                       subtitle: "같은 카카오 앱에서 무료 · 약 3분 소요",
-                                       isExpanded: showKakaoNativeGuide)
-                }
-                .buttonStyle(.plain)
-                if showKakaoNativeGuide {
-                    kakaoNativeGuide
-                }
-            }
-        }
-    }
+    /// REST API 키와 별개 키라 같은 카드 안에서 따로 입력받는다.
 
     /// 카카오 네이티브 앱 키 발급 안내(접힘 기본).
     /// 추천경로 확인 팝업의 카카오 지도(KNSDK) 초기화에 쓰는 키라 REST API 키와 발급 절차가 다르다.
@@ -512,18 +575,33 @@ struct SettingsView: View {
         return ("연결 대기 중", DriveTheme.orange)
     }
 
+    private var kakaoKeyEntered: Bool {
+        !model.kakaoKey.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    private var kakaoNativeKeyEntered: Bool {
+        !model.kakaoNativeKey.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
     private var kakaoKeyState: (text: String, color: Color) {
-        if model.kakaoKey.trimmingCharacters(in: .whitespaces).isEmpty {
-            return ("키 필요", DriveTheme.orange)
-        }
-        return ("입력됨", DriveTheme.green)
+        kakaoKeyEntered ? ("입력됨", DriveTheme.green) : ("미입력", DriveTheme.orange)
     }
 
     private var kakaoNativeKeyState: (text: String, color: Color) {
-        if model.kakaoNativeKey.trimmingCharacters(in: .whitespaces).isEmpty {
-            return ("키 필요", DriveTheme.orange)
-        }
-        return ("입력됨", DriveTheme.green)
+        kakaoNativeKeyEntered ? ("입력됨", DriveTheme.green) : ("미입력", DriveTheme.orange)
+    }
+
+    /// 카카오 API 키 카드 머리줄의 배지: 두 키 중 몇 개를 입력했는지.
+    private var kakaoKeyCountState: (text: String, color: Color) {
+        let count = [kakaoKeyEntered, kakaoNativeKeyEntered].filter { $0 }.count
+        if count == 2 { return ("모두 입력됨", DriveTheme.green) }
+        if count == 1 { return ("1개 입력됨", DriveTheme.orange) }
+        return ("미입력", DriveTheme.orange)
+    }
+
+    /// 차량 연결/페어링 완료: VIN 17자리가 등록되고 차량 BLE 개인키가 저장돼 있음.
+    private var vehicleSetupDone: Bool {
+        model.vin.count == 17 && model.service.hasStoredKey
     }
 
     private var placesReady: Bool {

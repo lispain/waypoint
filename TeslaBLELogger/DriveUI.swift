@@ -40,7 +40,7 @@ enum DriveSettingsKey {
     static let waypointAutoSwitchKm = "settings.waypointAutoSwitchKm"
     /// 고속도로 경유지 자동 전환 거리(km). 기본값 5km, 범위 2~10km.
     static let highwayWaypointAutoSwitchKm = "settings.highwayWaypointAutoSwitchKm"
-    /// 카카오 추천경로 경유지 자동 등록 여부. 기본값 false.
+    /// 카카오 추천경로 경유지 자동 등록 여부. 새 설치 기준 기본값 true(이미 저장한 값은 그대로).
     static let autoRouteWaypoints = "settings.autoRouteWaypoints"
 }
 

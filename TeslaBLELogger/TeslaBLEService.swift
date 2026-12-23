@@ -68,6 +68,11 @@ final class TeslaBLEService {
         return String(data: data, encoding: .utf8)
     }
 
+    /// 이 폰에 차량 BLE 개인키가 저장돼 있는지(설정 탭 초기 설정 진행률 표시용).
+    var hasStoredKey: Bool {
+        KeychainStore.load(account: keyAccount) != nil
+    }
+
     func saveVIN(_ vin: String) {
         let normalized = vin.uppercased()
         guard savedVIN != normalized else { return }

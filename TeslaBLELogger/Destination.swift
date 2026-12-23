@@ -530,8 +530,8 @@ struct DestinationView: View {
     @AppStorage(DriveSettingsKey.highwayWaypointAutoSwitchKm) private var highwayWaypointAutoSwitchKm = 5.0
     @State private var highwaySwitchSettingsExpanded = false
     /// 카카오 추천경로 경유지 자동 등록. 켜면 전송 전에 추천경로 중간 지점을
-    /// 경유지로 끼워 넣고 자동 전환으로 보낸다.
-    @AppStorage(DriveSettingsKey.autoRouteWaypoints) private var autoRouteWaypoints = false
+    /// 경유지로 끼워 넣고 자동 전환으로 보낸다. 키가 없으면 기본으로 켜 둔다(이미 저장한 값은 그대로).
+    @AppStorage(DriveSettingsKey.autoRouteWaypoints) private var autoRouteWaypoints = true
     @State private var planningAutoRoute = false
     /// 추천경로 확인 팝업에 띄울 추천경로 계획. 확인 후 전송한다.
     @State private var pendingRoutePlan: PendingRoutePlan?
@@ -556,6 +556,12 @@ struct DestinationView: View {
     @AppStorage("commuteRoutePresetJSON") private var commutePresetJSON = ""
     /// 퇴근 경로 프리셋(0.7.150).
     @AppStorage("commuteRoutePresetHomeJSON") private var commutePresetHomeJSON = ""
+    /// 경로 옵션(카카오 추천경로·경유지 자동 전환·전환 거리)을 펼쳤는지. 평소에는 한 줄로 접어 둔다.
+    @State private var routeOptionsExpanded = false
+    /// 최근 전송을 3개보다 더 보여 주는지. 평소에는 3개만 보여 준다.
+    @State private var recentExpanded = false
+    /// 목적지 탭 상단 상태 칩에 보여 줄 위치 권한 상태(항상 허용이면 초록 '권한 OK').
+    @State private var locationStatus: CLAuthorizationStatus = .notDetermined
 
     private func commutePreset(for direction: CommuteDirection) -> CommuteRoutePreset? {
         let text = direction == .toWork ? commutePresetJSON : commutePresetHomeJSON
@@ -617,6 +623,7 @@ struct DestinationView: View {
                             .accessibilityLabel("사용법 · 기능 안내")
                             .padding(.top, 4)
                         }
+                        statusChip
                         if model.hasActiveRoute {
                             activeRouteCard
                         }
@@ -684,6 +691,7 @@ struct DestinationView: View {
                 .presentationDetents([.large])
             }
             .onAppear {
+                refreshLocationStatus()
                 model.startLocationForDestination()
                 // 목적지 하나로 주행 중이면 지금 가는 곳을 최종 목적지로 채워 둔다.
                 // 경유지만 검색해 추가하고 "경유지부터 전송"을 누르면,
@@ -703,6 +711,70 @@ struct DestinationView: View {
             routeToastBanner
         }
         .animation(.easeInOut(duration: 0.2), value: routeToast)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            refreshLocationStatus()
+        }
+        .onChange(of: model.selectedTab) { tab in
+            if tab == 0 { refreshLocationStatus() }
+        }
+    }
+
+    // MARK: - 상단 상태 칩 (차량 연결 · 위치 권한 · 설정)
+
+    private func refreshLocationStatus() {
+        locationStatus = model.locationManager.authorizationStatus
+    }
+
+    private var vehicleChipState: (text: String, color: Color) {
+        if model.vin.isEmpty { return ("차량 미등록", DriveTheme.textTertiary) }
+        if model.isLogging, model.service.status == .connected, model.isBLESampleFresh {
+            return ("차량 연결됨", DriveTheme.green)
+        }
+        return ("차량 연결 대기", DriveTheme.orange)
+    }
+
+    /// 제목 바로 아래 상태 칩. 차량 연결 점 · 위치 권한 점을 보여 주고, 누르면 설정 탭으로 간다.
+    private var statusChip: some View {
+        let vehicle = vehicleChipState
+        let locationOK = locationStatus == .authorizedAlways
+        let locationText = locationOK ? "권한 OK" : "위치 권한 확인"
+        let locationColor = locationOK ? DriveTheme.green : DriveTheme.orange
+        return Button {
+            model.selectedTab = 1
+        } label: {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(vehicle.color)
+                    .frame(width: 8, height: 8)
+                Text(vehicle.text)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                    .lineLimit(1)
+                Text("·")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(DriveTheme.textTertiary)
+                Circle()
+                    .fill(locationColor)
+                    .frame(width: 8, height: 8)
+                Text(locationText)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(locationColor)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Text("설정 ›")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DriveTheme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(vehicle.text), \(locationText), 설정으로 이동")
     }
 
     // MARK: - 진행 중 경로
@@ -855,29 +927,54 @@ struct DestinationView: View {
         }
     }
 
-    /// 글씨 없이 아이콘만 카드 중앙에 놓는다(높이 72pt · 아이콘 50pt).
+    /// 아이콘 + 집/회사 이름 + 더블탭 힌트를 한 카드에 놓는다.
+    /// 해당 출퇴근 프리셋이 저장돼 있으면 우상단에 작은 색 점(집 초록 · 회사 파랑)을 보여 준다.
     /// 미설정이면 비활성·투명도 유지, 접근성 라벨은 "집"/"회사".
     private func homeCompanyCard(title: String, icon: DestinationIcon,
                                  kind: StopKind, enabled: Bool) -> some View {
         let selected = finalStop?.kind == kind
-        let card = DestinationIconView(icon: icon, size: 50)
-            .frame(maxWidth: .infinity)
-            .frame(height: 72)
-            // 선택된 집/회사는 눌린 상태임을 알 수 있게 파란 배경·테두리로 표시한다(0.7.115).
-            .background(selected ? DriveTheme.blue.opacity(0.22) : DriveTheme.card)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(selected ? DriveTheme.blue : Color.clear, lineWidth: 2)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .opacity(enabled ? 1 : 0.45)
-            .accessibilityLabel(title)
+        let direction: CommuteDirection = kind == .company ? .toWork : .toHome
+        let hasPreset = commutePreset(for: direction) != nil
+        let dotColor: Color = kind == .home ? DriveTheme.green : DriveTheme.blue
+        let hint = direction == .toWork ? "더블탭 · 출근 경로" : "더블탭 · 퇴근 경로"
+        let card = HStack(spacing: 10) {
+            DestinationIconView(icon: icon, size: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Text(hint)
+                    .font(.system(size: 11))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+        // 선택된 집/회사는 눌린 상태임을 알 수 있게 파란 배경·테두리로 표시한다(0.7.115).
+        .background(selected ? DriveTheme.blue.opacity(0.22) : DriveTheme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(alignment: .topTrailing) {
+            if hasPreset {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 8, height: 8)
+                    .padding(10)
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(selected ? DriveTheme.blue : Color.clear, lineWidth: 2)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .opacity(enabled ? 1 : 0.45)
+        .accessibilityLabel(title)
         // 집·회사 모두: 한 번 누르면 선택, 0.22초 안에 빠르게 두 번 누르면 해당 방향 경로 시트
         // (회사=출근 0.7.137, 집=퇴근 0.7.150).
         // SwiftUI 기본 onTapGesture(count: 2)는 판정 대기(약 0.35초)가 길어 원탭이 굼뜨므로
         // 탭 시각과 DispatchWorkItem으로 0.22초 창을 직접 판정한다.
-        let direction: CommuteDirection = kind == .company ? .toWork : .toHome
         return AnyView(card
             .onTapGesture { handleHomeCompanyTap(kind: kind, enabled: enabled) }
             .accessibilityHint(direction.doubleTapHint))
@@ -1185,32 +1282,8 @@ struct DestinationView: View {
 
     private var sendSection: some View {
         VStack(spacing: 10) {
-            if finalStop != nil {
-                DriveCard(spacing: 12) {
-                    DriveToggleRow(title: "카카오 추천경로로 경유지 자동 등록",
-                                   subtitle: "테슬라가 알아서 잡은 길 말고, 카카오내비가 추천한 길로 가게 만드는 기능입니다. 추천경로 중간 지점 최대 2곳을 경유지로 자동 등록해요",
-                                   isOn: $autoRouteWaypoints)
-                    Text("경유지를 넣었을 때 도착 시간이 원래 추천경로보다 3분 또는 5% 이상 늦어지면, 그 지점은 버리고 다른 위치로 다시 시도합니다. 추천경로가 좋은지 판단하는 게 아닙니다. 경유지가 반대편 차선이나 옆길에 잘못 찍혀 차가 돌아가는 걸 막기 위한 확인입니다.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(DriveTheme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            if !waypoints.isEmpty || autoRouteWaypoints {
-                DriveCard(spacing: 12) {
-                    DriveToggleRow(title: "경유지 자동 전환",
-                                   subtitle: autoSwitch
-                                       ? "경유지에 가까워지면 다음 목적지를 자동으로 전송해요"
-                                       : "끄면 경유지와 최종 목적지를 한 번에 보내고, 도착하면 다음 목적지 안내로 자동 전환해요",
-                                   isOn: $autoSwitch)
-                    if autoSwitch {
-                        DriveHairline()
-                        autoSwitchDistanceSlider
-                        DriveHairline()
-                        highwaySwitchDistanceSection
-                    }
-                }
-                .animation(.easeInOut(duration: 0.2), value: autoSwitch)
+            if showsRouteOptions {
+                routeOptionsCard
             }
             DrivePrimaryButton(title: sendButtonTitle,
                                tint: DriveTheme.blue,
@@ -1233,6 +1306,71 @@ struct DestinationView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    /// 경로 옵션 카드를 보여 줄지. 목적지·경유지가 있거나 추천경로 자동 등록이 켜져 있을 때.
+    private var showsRouteOptions: Bool {
+        finalStop != nil || !waypoints.isEmpty || autoRouteWaypoints
+    }
+
+    /// 접힌 경로 옵션 한 줄 요약. 사용자가 정한 문구 그대로.
+    private var routeOptionsSummary: String {
+        let onOff = autoRouteWaypoints ? "카카오 추천경로 ON" : "카카오 추천경로 OFF"
+        guard autoSwitch else { return "\(onOff) · 자동 전환 OFF" }
+        return "\(onOff) · 전환 \(Int(clampedAutoSwitchKm))km / 고속 \(Int(clampedHighwayAutoSwitchKm))km"
+    }
+
+    /// 평소에는 한 줄로 접어 두고, 누르면 추천경로·자동 전환 토글과 전환 거리 슬라이더를 펼친다.
+    private var routeOptionsCard: some View {
+        DriveCard(spacing: 12) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { routeOptionsExpanded.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("경로 옵션")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(DriveTheme.textPrimary)
+                        .lineLimit(1)
+                    Text(routeOptionsSummary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(DriveTheme.textTertiary)
+                        .rotationEffect(.degrees(routeOptionsExpanded ? 180 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("경로 옵션, \(routeOptionsSummary)")
+
+            if routeOptionsExpanded {
+                DriveHairline()
+                DriveToggleRow(title: "카카오 추천경로로 경유지 자동 등록",
+                               subtitle: "테슬라가 알아서 잡은 길 말고, 카카오내비가 추천한 길로 가게 만드는 기능입니다. 추천경로 중간 지점 최대 2곳을 경유지로 자동 등록해요",
+                               isOn: $autoRouteWaypoints)
+                Text("경유지를 넣었을 때 도착 시간이 원래 추천경로보다 3분 또는 5% 이상 늦어지면, 그 지점은 버리고 다른 위치로 다시 시도합니다. 추천경로가 좋은지 판단하는 게 아닙니다. 경유지가 반대편 차선이나 옆길에 잘못 찍혀 차가 돌아가는 걸 막기 위한 확인입니다.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                DriveHairline()
+                DriveToggleRow(title: "경유지 자동 전환",
+                               subtitle: autoSwitch
+                                   ? "경유지에 가까워지면 다음 목적지를 자동으로 전송해요"
+                                   : "끄면 경유지와 최종 목적지를 한 번에 보내고, 도착하면 다음 목적지 안내로 자동 전환해요",
+                               isOn: $autoSwitch)
+                if autoSwitch {
+                    DriveHairline()
+                    autoSwitchDistanceSlider
+                    DriveHairline()
+                    highwaySwitchDistanceSection
+                }
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: autoSwitch)
     }
 
     /// 전송 버튼 라벨. 추천경로 자동 등록이 켜져 있으면 "경로 확인", 계산·검증 중에는 "경로 확인 중…".
@@ -1478,16 +1616,31 @@ struct DestinationView: View {
                 Text("최근 전송")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(DriveTheme.textPrimary)
+                Spacer(minLength: 8)
+                if model.recentSendRecords.count > 3 {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { recentExpanded.toggle() }
+                    } label: {
+                        Text(recentExpanded ? "접기" : "더 보기 ›")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(DriveTheme.blue)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(recentExpanded ? "최근 전송 접기" : "최근 전송 더 보기")
+                }
             }
             if model.recentSendRecords.isEmpty {
                 Text("아직 전송 기록이 없습니다")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textTertiary)
             } else {
-                // 5개 높이만 보여주고 나머지는 접기 없이 스크롤한다.
+                let shown = recentExpanded ? model.recentSendRecords : Array(model.recentSendRecords.prefix(3))
+                // 평소에는 3개만 보여 주고, 더 보기를 펼치면 최근 5개 높이 안에서 스크롤한다.
                 ScrollView {
                     VStack(spacing: 0) {
-                        ForEach(model.recentSendRecords) { record in
+                        ForEach(shown) { record in
                             HStack(alignment: .top, spacing: 8) {
                                 Button {
                                     reuse(record)
@@ -1528,8 +1681,9 @@ struct DestinationView: View {
                         }
                     }
                 }
-                .frame(height: CGFloat(min(model.recentSendRecords.count, 5)) * 45)
+                .frame(height: CGFloat(min(shown.count, 5)) * 45)
                 .scrollIndicators(.visible)
+                .scrollDisabled(!recentExpanded)
             }
         }
     }
