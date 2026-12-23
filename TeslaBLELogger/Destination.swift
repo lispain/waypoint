@@ -510,6 +510,16 @@ private struct WaypointCardFrameKey: PreferenceKey {
     }
 }
 
+/// 출퇴근 프리셋 JSON 디코드 캐시. 집/회사 카드가 렌더마다 프리셋 유무를 확인하므로,
+/// 저장된 JSON 문자열이 바뀔 때만 다시 디코드한다. 참조 타입이라 뷰 본문에서
+/// 갱신해도 SwiftUI 상태 변경으로 취급되지 않는다.
+private final class CommutePresetDecodeCache {
+    var workJSON: String?
+    var workPreset: CommuteRoutePreset?
+    var homeJSON: String?
+    var homePreset: CommuteRoutePreset?
+}
+
 struct DestinationView: View {
     @EnvironmentObject var model: AppModel
     @State private var keyword = ""
@@ -558,6 +568,7 @@ struct DestinationView: View {
     @AppStorage("commuteRoutePresetJSON") private var commutePresetJSON = ""
     /// 퇴근 경로 프리셋(0.7.150).
     @AppStorage("commuteRoutePresetHomeJSON") private var commutePresetHomeJSON = ""
+    @State private var presetDecodeCache = CommutePresetDecodeCache()
     /// 경로 옵션(카카오 추천경로·경유지 자동 전환·전환 거리)을 펼쳤는지. 평소에는 한 줄로 접어 둔다.
     @State private var routeOptionsExpanded = false
     /// 최근 전송을 3개보다 더 보여 주는지. 평소에는 3개만 보여 준다.
@@ -565,8 +576,24 @@ struct DestinationView: View {
 
     private func commutePreset(for direction: CommuteDirection) -> CommuteRoutePreset? {
         let text = direction == .toWork ? commutePresetJSON : commutePresetHomeJSON
-        guard let data = text.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(CommuteRoutePreset.self, from: data)
+        // 렌더마다 JSON을 다시 디코드하지 않도록, 문자열이 같으면 캐시를 쓴다.
+        if direction == .toWork, presetDecodeCache.workJSON == text {
+            return presetDecodeCache.workPreset
+        }
+        if direction == .toHome, presetDecodeCache.homeJSON == text {
+            return presetDecodeCache.homePreset
+        }
+        let preset = text.data(using: .utf8).flatMap {
+            try? JSONDecoder().decode(CommuteRoutePreset.self, from: $0)
+        }
+        if direction == .toWork {
+            presetDecodeCache.workJSON = text
+            presetDecodeCache.workPreset = preset
+        } else {
+            presetDecodeCache.homeJSON = text
+            presetDecodeCache.homePreset = preset
+        }
+        return preset
     }
 
     private func saveCommutePreset(_ preset: CommuteRoutePreset, for direction: CommuteDirection) {

@@ -200,11 +200,12 @@ struct WaypointGuideSheet: View {
 
 /// 앱 버전과 공통 고지 문구(설정 탭 · 사용법 시트 공용).
 enum WaypointAppInfo {
-    static var versionText: String {
+    // 번들 정보는 실행 중 바뀌지 않으므로 한 번만 읽어 둔다.
+    static let versionText: String = {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return "v\(version) (\(build))"
-    }
+    }()
 
     static let unofficialNotice = "비공식 앱 안내: Tesla, Inc.와 제휴·승인 관계가 없는 비공식 개인 프로젝트입니다."
     static let safetyNotice = "안전 · 면책: 주행 중에는 화면을 조작하지 마세요. 앱 설치 및 사용 책임은 사용자 본인에게 있습니다."

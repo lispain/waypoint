@@ -15,7 +15,10 @@ final class AppModel: ObservableObject {
         }
     }
     @Published var isLogging = false
-    @Published var lastSample: VehicleSample?
+    /// 최신 BLE 샘플. 화면에 표시하는 값이 없어(연결 표시는 isBLESampleFresh·statusText)
+    /// @Published로 두지 않는다. 주행 중 0.2초·주차 중 2초 폴링마다 전체 뷰가
+    /// 재렌더되는 것을 막기 위함이며, 내부 판정(기어·역행 검사)은 그대로 쓴다.
+    var lastSample: VehicleSample?
     /// BLE 샘플이 최근(12초 이내)에 들어왔는지. 설정 탭 '연결됨' 표시에 쓴다.
     /// 샘플 수신 때와 1초 타이머에서 갱신한다.
     @Published private(set) var isBLESampleFresh = false
@@ -47,14 +50,15 @@ final class AppModel: ObservableObject {
     /// 정렬 캐시. 렌더마다 전체 정렬하지 않도록 sendRecords가 바뀔 때만 비운다.
     private var cachedSendRecordsDescending: [SendRecord]?
     private var cachedRecentSendRecords: [SendRecord]?
-    @Published var homeName: String = "집" { didSet { saveSetting(homeName, "homeName") } }
-    @Published var homeAddress: String = "" { didSet { saveSetting(homeAddress, "homeAddress") } }
-    @Published var homeLatitudeText: String = "" { didSet { saveSetting(homeLatitudeText, "homeLatitude") } }
-    @Published var homeLongitudeText: String = "" { didSet { saveSetting(homeLongitudeText, "homeLongitude") } }
-    @Published var companyName: String = "회사" { didSet { saveSetting(companyName, "companyName") } }
-    @Published var companyAddress: String = "" { didSet { saveSetting(companyAddress, "companyAddress") } }
-    @Published var companyLatitudeText: String = "" { didSet { saveSetting(companyLatitudeText, "companyLatitude") } }
-    @Published var companyLongitudeText: String = "" { didSet { saveSetting(companyLongitudeText, "companyLongitude") } }
+    // 같은 값 재대입 시 디바운스 저장 예약이 일어나지 않게 oldValue 가드를 둔다(카카오 키와 동일).
+    @Published var homeName: String = "집" { didSet { if oldValue != homeName { saveSetting(homeName, "homeName") } } }
+    @Published var homeAddress: String = "" { didSet { if oldValue != homeAddress { saveSetting(homeAddress, "homeAddress") } } }
+    @Published var homeLatitudeText: String = "" { didSet { if oldValue != homeLatitudeText { saveSetting(homeLatitudeText, "homeLatitude") } } }
+    @Published var homeLongitudeText: String = "" { didSet { if oldValue != homeLongitudeText { saveSetting(homeLongitudeText, "homeLongitude") } } }
+    @Published var companyName: String = "회사" { didSet { if oldValue != companyName { saveSetting(companyName, "companyName") } } }
+    @Published var companyAddress: String = "" { didSet { if oldValue != companyAddress { saveSetting(companyAddress, "companyAddress") } } }
+    @Published var companyLatitudeText: String = "" { didSet { if oldValue != companyLatitudeText { saveSetting(companyLatitudeText, "companyLatitude") } } }
+    @Published var companyLongitudeText: String = "" { didSet { if oldValue != companyLongitudeText { saveSetting(companyLongitudeText, "companyLongitude") } } }
     @Published var activeRouteText = ""
 
     /// 사용자가 방금 연결을 중지했을 때, 이 시간 동안은 자동 연결을 건너뛴다.
@@ -367,7 +371,19 @@ final class AppModel: ObservableObject {
         locationManager.onLocation = { [weak self] location in
             Task { @MainActor in
                 guard let self else { return }
-                self.lastPhoneLocation = location
+                // 좌표·정확도·속도가 직전과 완전히 같으면 재대입하지 않아 불필요한 재렌더를 막는다.
+                // 단, 속도 신선도 판정(최근 30초)이 낡지 않도록 25초가 지나면 한 번은 갱신하고,
+                // 자동 전환 판정은 새 위치로 그대로 수행한다.
+                if let previous = self.lastPhoneLocation,
+                   previous.coordinate.latitude == location.coordinate.latitude,
+                   previous.coordinate.longitude == location.coordinate.longitude,
+                   previous.horizontalAccuracy == location.horizontalAccuracy,
+                   previous.speed == location.speed,
+                   location.timestamp.timeIntervalSince(previous.timestamp) < 25 {
+                    // 같은 위치 재대입 생략
+                } else {
+                    self.lastPhoneLocation = location
+                }
                 self.checkAutoSwitch(location: location, source: "폰GPS")
             }
         }
@@ -426,7 +442,7 @@ final class AppModel: ObservableObject {
         liveTickerTask?.cancel()
         liveTickerTask = nil
         service.stopLogging()
-        isLogging = false
+        if isLogging { isLogging = false }
         if isBLESampleFresh { isBLESampleFresh = false }
         if hasActiveRoute || (!routeStops.isEmpty && !routeCurrentSent) { startLiveTicker() }
         UserDefaults.standard.set(false, forKey: "wasLogging")
@@ -636,14 +652,14 @@ final class AppModel: ObservableObject {
 
     func cancelRoute() {
         routeGeneration += 1
-        isSendingDestination = false
+        if isSendingDestination { isSendingDestination = false }
         routeStops = []
         routeIndex = 0
         routeCurrentSent = false
         resetRouteRetryState()
         saveRouteState()
-        activeRouteText = ""
-        destinationStatus = "경로를 취소했어요"
+        if !activeRouteText.isEmpty { activeRouteText = "" }
+        if destinationStatus != "경로를 취소했어요" { destinationStatus = "경로를 취소했어요" }
     }
 
     private func sendCurrentStop() {
@@ -695,7 +711,7 @@ final class AppModel: ObservableObject {
                     routeIndex = 0
                     routeCurrentSent = false
                     saveRouteState()
-                    activeRouteText = ""
+                    if !activeRouteText.isEmpty { activeRouteText = "" }
                 }
             } catch {
                 guard generation == routeGeneration else { return }
@@ -954,8 +970,14 @@ final class AppModel: ObservableObject {
             isClient: stop.effectiveIsClient,
             clientName: stop.effectiveClientName
         )
-        sendRecords.append(record)
-        trimSendRecords()
+        // 추가와 100개 제한을 한 번의 대입으로 끝내 @Published 전파와 정렬 캐시
+        // 무효화가 두 번 일어나지 않게 한다. 최종 배열은 기존과 같다.
+        var records = sendRecords
+        records.append(record)
+        if records.count > 100 {
+            records = Array(records.sorted { $0.sentAt < $1.sentAt }.suffix(100))
+        }
+        sendRecords = records
         Self.saveSendRecords(sendRecords)
     }
 
@@ -964,12 +986,6 @@ final class AppModel: ObservableObject {
         let sorted = sendRecords.sorted { $0.sentAt > $1.sentAt }
         cachedSendRecordsDescending = sorted
         return sorted
-    }
-
-    /// 전송 기록은 최근 100개까지만 유지한다(오래된 기록부터 버린다).
-    private func trimSendRecords() {
-        guard sendRecords.count > 100 else { return }
-        sendRecords = Array(sendRecords.sorted { $0.sentAt < $1.sentAt }.suffix(100))
     }
 
     /// 주행 중 경유지를 끼워 넣을 때 쓸 현재 최종 목적지.
@@ -1006,6 +1022,8 @@ final class AppModel: ObservableObject {
     }
 
     func deleteSendRecord(id: UUID) {
+        // 지울 기록이 없으면 재대입(@Published 전파)과 재저장을 모두 생략한다.
+        guard sendRecords.contains(where: { $0.id == id }) else { return }
         sendRecords.removeAll { $0.id == id }
         Self.saveSendRecords(sendRecords)
     }

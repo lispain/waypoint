@@ -68,9 +68,16 @@ final class TeslaBLEService {
         return String(data: data, encoding: .utf8)
     }
 
+    /// hasStoredKey 캐시. 설정 화면 렌더마다 Keychain을 조회하지 않도록 한 번만 읽고,
+    /// 키 생성(loadOrCreateKey)·삭제(resetKey) 때 비운다. 키를 쓰는 곳은 이 둘뿐이다.
+    private var cachedHasStoredKey: Bool?
+
     /// 이 폰에 차량 BLE 개인키가 저장돼 있는지(설정 탭 초기 설정 진행률 표시용).
     var hasStoredKey: Bool {
-        KeychainStore.load(account: keyAccount) != nil
+        if let cached = cachedHasStoredKey { return cached }
+        let stored = KeychainStore.load(account: keyAccount) != nil
+        cachedHasStoredKey = stored
+        return stored
     }
 
     func saveVIN(_ vin: String) {
@@ -83,15 +90,19 @@ final class TeslaBLEService {
     func loadOrCreateKey() -> TeslaPrivateKey {
         if let data = KeychainStore.load(account: keyAccount),
            let key = try? TeslaPrivateKey(rawRepresentation: data) {
+            cachedHasStoredKey = true
             return key
         }
         let key = TeslaPrivateKey.generate()
         KeychainStore.save(key.rawRepresentation, account: keyAccount)
+        // 저장 성공 여부를 알 수 없으니 캐시를 비워 다음 조회 때 다시 읽게 한다.
+        cachedHasStoredKey = nil
         return key
     }
 
     func resetKey() {
         KeychainStore.delete(account: keyAccount)
+        cachedHasStoredKey = nil
     }
 
     /// 차량에 키 등록을 요청한다. 요청 후 차량 화면에서 카드키를 콘솔에 대고 승인해야 한다.
