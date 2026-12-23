@@ -116,7 +116,26 @@ final class AppModel: ObservableObject {
     private var routeGeneration = 0
     private var lastRouteSendAttemptAt: Date?
     private var lastAutoSwitchDiagLogAt: Date?
+    /// 미전송 정차지 자동 재시도 상태(0.1.18). 같은 정차지는 차량이 연결(.connected)돼
+    /// 있을 때만, 실패 후 20초 간격으로 최대 2회까지만 자동 재시도한다.
+    private var routeRetryKey: String?
+    private var routeAutoRetryCount = 0
+    private var routeAutoRetrySuspended = false
+    private var lastRouteSendFailureAt: Date?
+    private var routeRetryBlockedLogKey: String?
+    /// 실패한 정차지에 대해 자동으로 다시 보내는 최대 횟수.
+    private static let maxDestinationAutoRetries = 2
+    /// 전송 실패·시간 초과 뒤 다음 자동 재시도까지 최소 간격(초).
+    private static let destinationRetryCooldownSeconds: TimeInterval = 20
+    /// 앱 재시작 때 저장된 미전송 정차지가 이 시간(초)보다 오래됐으면 자동 재전송하지 않는다.
+    private static let staleUnsentStopAutoRetryMaxAgeSeconds: TimeInterval = 6 * 3600
     var hasActiveRoute: Bool { !routeStops.isEmpty && routeIndex < routeStops.count - 1 }
+
+    /// 지금 향하는 정차지의 재시도 식별자(그룹 ID + 정차지 순번 + 정차지 ID).
+    private var currentRouteRetryKey: String {
+        guard routeIndex < routeStops.count else { return "" }
+        return "\(routeGroupId.uuidString)#\(routeIndex)#\(routeStops[routeIndex].id.uuidString)"
+    }
 
     /// 경유지 자동 전환이 꺼진 '일괄 전송' 모드인가(0.7.111).
     /// 경유지+최종 목적지를 한 번의 BLE(field 90)로 보내고, 도착하면 차량 재전송 없이
@@ -211,6 +230,14 @@ final class AppModel: ObservableObject {
         routeAutoSwitchMetersPerStop = state.autoSwitchKmPerStop?.map { $0 * 1000 }
         routeGroupId = state.groupId
         routeCurrentSent = state.currentSent
+        resetRouteRetryState()
+        if !state.currentSent,
+           Date().timeIntervalSince(state.savedAt) >= Self.staleUnsentStopAutoRetryMaxAgeSeconds {
+            // 오래된 미전송 정차지는 앱 시작·재연결 때 자동으로 다시 보내지 않는다(0.1.18).
+            // 표시는 남겨 두고 '경로 취소'나 다시 전송으로만 처리하게 한다.
+            routeAutoRetrySuspended = true
+            appendLog("진단: 오래된 미전송 정차지 자동 재시도 보류 · \(routeStops[routeIndex].place.name)")
+        }
         updateActiveRouteText()
         startLocationForDestination()
         startLiveTicker()
@@ -562,6 +589,7 @@ final class AppModel: ObservableObject {
         routeGroupId = UUID()
         routeCurrentSent = false
         lastRouteSendAttemptAt = nil
+        resetRouteRetryState()
         saveRouteState()
         startLocationForDestination()
         startLiveTicker()
@@ -589,6 +617,7 @@ final class AppModel: ObservableObject {
         // 엉뚱한 목적지가 나가므로, 보내는 중이면 무시한다.
         guard hasActiveRoute, !isSendingDestination else { return }
         routeIndex += 1
+        resetRouteRetryState()
         if isBatchRoute {
             // 일괄 전송 모드: 차에는 이미 경유지+최종 목적지가 모두 들어가 있다.
             // BLE 재전송 없이 앱 안내와 상태만 다음 정차지로 바로 넘긴다.
@@ -611,6 +640,7 @@ final class AppModel: ObservableObject {
         routeStops = []
         routeIndex = 0
         routeCurrentSent = false
+        resetRouteRetryState()
         saveRouteState()
         activeRouteText = ""
         destinationStatus = "경로를 취소했어요"
@@ -669,12 +699,16 @@ final class AppModel: ObservableObject {
                 }
             } catch {
                 guard generation == routeGeneration else { return }
-                // 실패해도 경로를 버리지 않는다. 타이머가 20초 간격으로 현재 정차지를
-                // 다시 보내므로, 자동 전환 전송이 한 번 실패해도 다음 목적지가 나간다.
-                routeCurrentSent = false
-                saveRouteState()
-                destinationStatus = "전송 실패(자동 재시도 예정): \(error.localizedDescription)"
-                service.onLog?("목적지 BLE 전송 실패: \(error.localizedDescription) · 20초 후 재시도")
+                // 실패해도 경로는 버리지 않는다. 다만 자동 재시도는 차량이 연결돼 있을
+                // 때만, 실패 후 20초 간격으로 최대 2회까지만 한다(0.1.18).
+                let suspended = registerRouteSendFailure(generation: generation, name: stop.place.name)
+                if suspended {
+                    destinationStatus = "\(stop.place.name) 전송 실패 — 자동 재시도를 멈췄어요. 차량 연결을 확인한 뒤 다시 보내 주세요"
+                    service.onLog?("목적지 BLE 전송 실패: \(error.localizedDescription) · \(stop.place.name)")
+                } else {
+                    destinationStatus = "전송 실패(자동 재시도 예정): \(error.localizedDescription)"
+                    service.onLog?("목적지 BLE 전송 실패: \(error.localizedDescription) · 20초 후 재시도")
+                }
             }
         }
         scheduleDestinationSendTimeout(generation: generation, name: stop.place.name)
@@ -722,10 +756,14 @@ final class AppModel: ObservableObject {
                         destinationStatus = "경유지 \(total - 1)곳과 최종 목적지를 한 번에 전송했어요. \(stops[0].place.name) 도착하면 다음 목적지 안내로 자동 전환돼요"
             } catch {
                 guard generation == routeGeneration else { return }
-                routeCurrentSent = false
-                saveRouteState()
-                destinationStatus = "전송 실패(자동 재시도 예정): \(error.localizedDescription)"
-                service.onLog?("목적지 BLE 일괄 전송 실패: \(error.localizedDescription) · 20초 후 재시도")
+                let suspended = registerRouteSendFailure(generation: generation, name: stops[0].place.name)
+                if suspended {
+                    destinationStatus = "\(stops[0].place.name) 전송 실패 — 자동 재시도를 멈췄어요. 차량 연결을 확인한 뒤 다시 보내 주세요"
+                    service.onLog?("목적지 BLE 일괄 전송 실패: \(error.localizedDescription) · \(stops[0].place.name)")
+                } else {
+                    destinationStatus = "전송 실패(자동 재시도 예정): \(error.localizedDescription)"
+                    service.onLog?("목적지 BLE 일괄 전송 실패: \(error.localizedDescription) · 20초 후 재시도")
+                }
             }
         }
         scheduleDestinationSendTimeout(generation: generation, name: stops[0].place.name)
@@ -788,6 +826,7 @@ final class AppModel: ObservableObject {
         let completed = routeStops[routeIndex]
         routeIndex += 1
         routeCurrentSent = true
+        resetRouteRetryState()
         saveRouteState()
         let stop = routeStops[routeIndex]
         let index = routeIndex
@@ -815,21 +854,81 @@ final class AppModel: ObservableObject {
             try? await Task.sleep(nanoseconds: UInt64(Self.destinationSendTimeoutSeconds * 1_000_000_000))
             guard let self, !Task.isCancelled else { return }
             guard self.routeGeneration == generation, self.isSendingDestination else { return }
+            self.service.onLog?("목적지 BLE 전송 시간 초과(\(Int(Self.destinationSendTimeoutSeconds))초) · 응답 없음 · \(name)")
+            // 워치독 발동도 실패 1회로 집계해, 시간 초과 → 즉시 재시도 무한 루프를 막는다(0.1.18).
+            let suspended = self.registerRouteSendFailure(generation: generation, name: name)
             self.routeGeneration += 1
             self.isSendingDestination = false
-            self.routeCurrentSent = false
-            self.saveRouteState()
-            self.destinationStatus = "전송 실패(차량 응답 시간 초과): 차량 연결을 확인하세요"
-            self.service.onLog?("목적지 BLE 전송 시간 초과(\(Int(Self.destinationSendTimeoutSeconds))초) · 응답 없음 · \(name)")
+            self.destinationStatus = suspended
+                ? "\(name) 전송 실패 — 자동 재시도를 멈췄어요. 차량 연결을 확인한 뒤 다시 보내 주세요"
+                : "전송 실패(차량 응답 시간 초과): 차량 연결을 확인하세요"
             self.updateActiveRouteText()
         }
     }
 
-    /// 현재 정차지 전송이 실패한 상태면 20초 간격으로 다시 보낸다.
+    /// 새 정차지·새 경로를 보낼 때 자동 재시도 횟수와 중단 상태를 초기화한다(0.1.18).
+    private func resetRouteRetryState() {
+        routeRetryKey = currentRouteRetryKey
+        routeAutoRetryCount = 0
+        routeAutoRetrySuspended = false
+        lastRouteSendFailureAt = nil
+        routeRetryBlockedLogKey = nil
+    }
+
+    /// 전송 실패·시간 초과를 한 번만 집계한다. 같은 정차지를 최대 2회까지 자동
+    /// 재시도한 뒤에도 실패하면 자동 재시도를 멈추고 대기 상태만 남긴다(0.1.18).
+    /// - Returns: 자동 재시도를 멈췄으면 true.
+    @discardableResult
+    private func registerRouteSendFailure(generation: Int, name: String) -> Bool {
+        guard generation == routeGeneration else { return routeAutoRetrySuspended }
+        lastRouteSendAttemptAt = Date()
+        lastRouteSendFailureAt = Date()
+        routeCurrentSent = false
+        saveRouteState()
+        guard routeAutoRetryCount >= Self.maxDestinationAutoRetries else { return false }
+        let alreadySuspended = routeAutoRetrySuspended
+        routeAutoRetrySuspended = true
+        if !alreadySuspended {
+            service.onLog?("진단: 미전송 정차지 자동 재시도 중단(\(Self.maxDestinationAutoRetries)회 실패) · \(name)")
+        }
+        return true
+    }
+
+    /// 현재 정차지 전송이 실패한 상태면 자동으로 다시 보낸다(0.1.18).
+    /// - 차량이 BLE로 연결(.connected)돼 있을 때만 시도한다. 연결이 끊겨 있으면
+    ///   25초 타임아웃을 반복하지 않고 연결이 돌아올 때까지 보류한다.
+    /// - 같은 정차지는 최대 2회까지만 자동 재시도하고, 실패 후에는 20초 이상 기다린다.
     private func retryUnsentRouteStopIfNeeded() {
-        guard !routeStops.isEmpty, !routeCurrentSent, !isSendingDestination else { return }
-        if let last = lastRouteSendAttemptAt, Date().timeIntervalSince(last) < 20 { return }
-        appendLog("진단: 미전송 정차지 재시도 · \(routeIndex + 1)/\(routeStops.count) \(routeStops[routeIndex].place.name)\(isBatchRoute ? " (일괄)" : "")")
+        guard !routeStops.isEmpty, routeIndex < routeStops.count,
+              !routeCurrentSent, !isSendingDestination else { return }
+        let key = currentRouteRetryKey
+        if routeRetryKey != key {
+            routeRetryKey = key
+            routeAutoRetryCount = 0
+            routeAutoRetrySuspended = false
+            lastRouteSendFailureAt = nil
+            routeRetryBlockedLogKey = nil
+        }
+        guard !routeAutoRetrySuspended else { return }
+        let name = routeStops[routeIndex].place.name
+        guard service.status == .connected else {
+            if routeRetryBlockedLogKey != key {
+                routeRetryBlockedLogKey = key
+                appendLog("진단: 미전송 정차지 자동 재시도 보류 · 차량 미연결 · \(name)")
+            }
+            return
+        }
+        guard routeAutoRetryCount < Self.maxDestinationAutoRetries else {
+            routeAutoRetrySuspended = true
+            service.onLog?("진단: 미전송 정차지 자동 재시도 중단(\(Self.maxDestinationAutoRetries)회 실패) · \(name)")
+            return
+        }
+        if let failedAt = lastRouteSendFailureAt,
+           Date().timeIntervalSince(failedAt) < Self.destinationRetryCooldownSeconds { return }
+        if let last = lastRouteSendAttemptAt,
+           Date().timeIntervalSince(last) < Self.destinationRetryCooldownSeconds { return }
+        routeAutoRetryCount += 1
+        appendLog("진단: 미전송 정차지 재시도 · \(routeIndex + 1)/\(routeStops.count) \(name)\(isBatchRoute ? " (일괄)" : "") · \(routeAutoRetryCount)/\(Self.maxDestinationAutoRetries)")
         if isBatchRoute {
             sendBatchStops()
         } else {
