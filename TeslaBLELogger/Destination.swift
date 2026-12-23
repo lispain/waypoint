@@ -1434,7 +1434,7 @@ struct DestinationView: View {
                                                     defaultOptionID: plan.defaultOptionID,
                                                     manualWaypoints: manualWaypoints,
                                                     finalStop: finalStop,
-                                                    identicalRoutes: plan.identicalRoutes)
+                                                    identicalNotice: plan.identicalNotice)
             }
         }
     }
@@ -2453,9 +2453,9 @@ enum KakaoRecommendedRoutePlanner {
         var note: String
         /// 진단 로그에 남길 한 줄 요약(후보별 자동 경유지 결과·검증 실패 이유).
         var diagnostic: String = ""
-        /// 추천(큰길 우선)과 최단 시간 경로가 완전히 동일해 1개로 합쳐졌는지(0.1.19).
-        /// 다른 후보 호출이 실패해 1개만 남은 경우와 구분한다.
-        var identicalRoutes: Bool = false
+        /// 완전히 동일해 합쳐진 후보가 있을 때의 안내 문구(0.1.20).
+        /// 예: "추천(큰길 우선)·최단 시간·무료 도로 경로가 동일해 하나만 표시해요"
+        var identicalNotice: String? = nil
     }
 
     /// plan() 결과. 팝업으로 띄울 성공과 실패를 나눈다.
@@ -2577,126 +2577,141 @@ enum KakaoRecommendedRoutePlanner {
         }
         let manualPlaces = manualWaypoints.map(\.place)
 
-        // 초기 탐색: RECOMMEND(추천·큰길 우선)와 TIME(최단 시간)을 async let으로 병렬 호출한다.
-        // 둘 중 하나만 성공해도 성공한 후보로 정상 진행한다.
+        // 초기 탐색(0.7.183): 추천(큰길 우선)·최단 시간·무료 도로(유료도로 제외, avoid=toll) 3개 후보를
+        // async let으로 병렬 호출한다. 성공한 후보만으로 정상 진행한다.
         async let recommendFetch = fetch(originLat: originLat, originLon: originLon,
                                          waypoints: manualPlaces, final: final.place,
                                          apiKey: key, priority: "RECOMMEND")
         async let timeFetch = fetch(originLat: originLat, originLon: originLon,
                                     waypoints: manualPlaces, final: final.place,
                                     apiKey: key, priority: "TIME")
+        async let freeFetch = fetch(originLat: originLat, originLon: originLon,
+                                    waypoints: manualPlaces, final: final.place,
+                                    apiKey: key, priority: "RECOMMEND", avoid: "toll")
         let recommendOutcome = await recommendFetch
         let timeOutcome = await timeFetch
+        let freeOutcome = await freeFetch
         let recommendBase = recommendOutcome.route
         let timeBase = timeOutcome.route
-        guard recommendBase != nil || timeBase != nil else {
+        let freeBase = freeOutcome.route
+        guard recommendBase != nil || timeBase != nil || freeBase != nil else {
             let rShort = recommendOutcome.reason ?? "응답 없음"
             let tShort = timeOutcome.reason ?? "응답 없음"
-            let reason = rShort == tShort
+            let fShort = freeOutcome.reason ?? "응답 없음"
+            let reason = (rShort == tShort && tShort == fShort)
                 ? "초기 경로 실패 · \(rShort)"
-                : "초기 경로 실패 · 추천 \(rShort) / 최단 \(tShort)"
-            let detail = "초기 경로 2개 모두 실패 · RECOMMEND=\(recommendOutcome.detail ?? rShort)"
+                : "초기 경로 실패 · 추천 \(rShort) / 최단 \(tShort) / 무료 \(fShort)"
+            let detail = "초기 경로 3개 모두 실패 · RECOMMEND=\(recommendOutcome.detail ?? rShort)"
                 + " · TIME=\(timeOutcome.detail ?? tShort)"
+                + " · FREE=\(freeOutcome.detail ?? fShort)"
             return .failed(reason: reason, detail: detail)
         }
-        let longest = max(recommendBase?.distanceM ?? 0, timeBase?.distanceM ?? 0)
+        let bases: [(id: String, base: RouteData?)] = [
+            ("RECOMMEND", recommendBase), ("TIME", timeBase), ("FREE", freeBase)
+        ]
+        let availableBases: [(id: String, base: RouteData)] = bases.compactMap { item in
+            guard let base = item.base else { return nil }
+            return (item.id, base)
+        }
+        let longest = availableBases.map { $0.base.distanceM }.max() ?? 0
 
         // 10km 미만: 자동 경유지를 넣지 않고, 카카오 경로 후보(경유지 0개)를 지도 확인 팝업으로 띄운다.
         // 자동 전송하지 않고 팝업에서 확인 후 전송한다(10km 이상부터 자동 경유지 포함).
         if longest < minRouteM {
             let shortNote = "10km 미만 · 자동 경유지 없이 전송"
-            var shortOptions: [RouteOption] = []
-            if let recommendBase {
-                shortOptions.append(plainOption(base: recommendBase, priority: "RECOMMEND",
-                                                manualWaypoints: manualWaypoints,
-                                                autoSwitchKm: autoSwitchKm, note: shortNote))
-            }
-            if let timeBase {
-                shortOptions.append(plainOption(base: timeBase, priority: "TIME",
-                                                manualWaypoints: manualWaypoints,
-                                                autoSwitchKm: autoSwitchKm, note: shortNote))
-            }
-            guard !shortOptions.isEmpty else {
+            guard !availableBases.isEmpty else {
                 return .failed(reason: "경로 후보 없음", detail: "10km 미만 후보 없음")
             }
-            // 두 후보가 완전히 동일한 경로일 때만 RECOMMEND 1개로 합친다(10km 이상과 같은 규칙).
-            var identicalRoutes = false
-            if let recommendBase, let timeBase,
-               maxSeparation(between: recommendBase, and: timeBase) < identicalMaxSepM,
-               abs(recommendBase.distanceM - timeBase.distanceM) <= identicalDistanceToleranceM,
-               abs(recommendBase.durationSec - timeBase.durationSec) <= identicalDurationToleranceSec {
-                shortOptions = [shortOptions[0]]
-                identicalRoutes = true
+            let grouped = identicalRouteGroups(availableBases)
+            let shortOptions: [RouteOption] = grouped.representativeIndices.map { index in
+                let item = availableBases[index]
+                return plainOption(base: item.base, priority: item.id,
+                                   manualWaypoints: manualWaypoints,
+                                   autoSwitchKm: autoSwitchKm, note: shortNote)
             }
-            // 기본 선택은 소요 시간이 더 짧은 쪽. 같으면 먼저 들어온 RECOMMEND.
+            // 기본 선택은 소요 시간이 더 짧은 쪽. 같으면 먼저 들어온 후보.
             let defaultID = shortOptions.reduce(shortOptions[0]) { best, item in
                 item.durationSeconds < best.durationSeconds ? item : best
             }.id
             let diagnostic = "10km 미만 · 자동 경유지 없이 전송 · 후보 \(shortOptions.count)개"
-                + (identicalRoutes ? " · 추천·최단 동일" : "")
+                + (grouped.notice.map { " · \($0)" } ?? "")
             return .planned(Plan(options: shortOptions,
                                  defaultOptionID: defaultID,
                                  note: "카카오 경로 후보 \(shortOptions.count)개 · 10km 미만 자동 경유지 없음",
                                  diagnostic: diagnostic,
-                                 identicalRoutes: identicalRoutes))
+                                 identicalNotice: grouped.notice))
         }
 
-        // 두 후보가 모두 받아지면 지도에서 가장 크게 갈라지는 거리(최대 이격 거리)를 잰다.
-        // 1km 이상 갈라지면 서로를 other로 넘겨 각자 갈라지는 구간에 경유지를 우선 배치한다.
-        // 두 후보가 성공한 경우에는 조건 없이 둘 다 표시한다(중복 합치기 없음).
-        let diverges: Bool = {
-            guard let recommendBase, let timeBase else { return false }
-            return maxSeparation(between: recommendBase, and: timeBase) >= divergentMinSepM
-        }()
+        // 후보별로 1km 이상 갈라진 다른 후보(들)을 other로 넘겨 각자 갈라지는 구간에 경유지를 우선 배치한다.
+        func othersFor(_ id: String, base: RouteData?) -> [RouteData] {
+            guard let base else { return [] }
+            return availableBases.filter { item in
+                item.id != id && maxSeparation(between: base, and: item.base) >= divergentMinSepM
+            }.map(\.base)
+        }
 
         // 후보별 자동 경유지 추출·검증도 병렬로 진행한다.
         // 1km 미만이면(같은 길로 봐도) 기존 위치 비율 방식으로 각 후보의 자동 경유지를 뽑는다.
         async let recommendTask = option(for: recommendBase, priority: "RECOMMEND",
-                                         other: diverges ? timeBase : nil,
+                                         others: othersFor("RECOMMEND", base: recommendBase),
                                          originLat: originLat, originLon: originLon,
                                          manualWaypoints: manualWaypoints, final: final,
                                          apiKey: key, autoSwitchKm: autoSwitchKm,
                                          highwayAutoSwitchKm: highwayAutoSwitchKm)
         async let timeTask = option(for: timeBase, priority: "TIME",
-                                    other: diverges ? recommendBase : nil,
+                                    others: othersFor("TIME", base: timeBase),
+                                    originLat: originLat, originLon: originLon,
+                                    manualWaypoints: manualWaypoints, final: final,
+                                    apiKey: key, autoSwitchKm: autoSwitchKm,
+                                    highwayAutoSwitchKm: highwayAutoSwitchKm)
+        async let freeTask = option(for: freeBase, priority: "FREE",
+                                    others: othersFor("FREE", base: freeBase),
                                     originLat: originLat, originLon: originLon,
                                     manualWaypoints: manualWaypoints, final: final,
                                     apiKey: key, autoSwitchKm: autoSwitchKm,
                                     highwayAutoSwitchKm: highwayAutoSwitchKm)
         let recommendOption = await recommendTask
         let timeOption = await timeTask
-        let built = [recommendOption.option, timeOption.option].compactMap { $0 }
+        let freeOption = await freeTask
+        let outcomeByID: [String: OptionOutcome] = [
+            "RECOMMEND": recommendOption, "TIME": timeOption, "FREE": freeOption
+        ]
+        let initialOutcomeByID: [String: FetchOutcome] = [
+            "RECOMMEND": recommendOutcome, "TIME": timeOutcome, "FREE": freeOutcome
+        ]
+        let baseByID: [String: RouteData?] = [
+            "RECOMMEND": recommendBase, "TIME": timeBase, "FREE": freeBase
+        ]
 
         var notes: [String] = []
-        if recommendBase.map({ $0.distanceM >= minRouteM }) == true {
-            notes.append(recommendOption.diagnostic)
-        } else if recommendBase == nil {
-            notes.append("RECOMMEND 초기 실패(\(recommendOutcome.reason ?? "응답 없음"))")
-        }
-        if timeBase.map({ $0.distanceM >= minRouteM }) == true {
-            notes.append(timeOption.diagnostic)
-        } else if timeBase == nil {
-            notes.append("TIME 초기 실패(\(timeOutcome.reason ?? "응답 없음"))")
+        for id in ["RECOMMEND", "TIME", "FREE"] {
+            let base = baseByID[id] ?? nil
+            let outcome = outcomeByID[id]
+            if base.map({ $0.distanceM >= minRouteM }) == true {
+                notes.append(outcome?.diagnostic ?? "\(id) 후보 없음")
+            } else if base == nil {
+                notes.append("\(id) 초기 실패(\(initialOutcomeByID[id]?.reason ?? "응답 없음"))")
+            }
         }
 
-        guard !built.isEmpty else {
+        // 10km 이상 후보 중 옵션이 만들어진 것만으로 동일 경로를 합친다.
+        let optionCandidates: [(id: String, base: RouteData, option: RouteOption)] = availableBases.compactMap { item in
+            guard let outcome = outcomeByID[item.id], let option = outcome.option else { return nil }
+            return (item.id, item.base, option)
+        }
+        guard !optionCandidates.isEmpty else {
             return .failed(reason: "경로 후보 없음",
                            detail: "초기 경로는 있으나 후보 구성 실패 · " + notes.joined(separator: " · "))
         }
 
-        // 두 후보를 성공한 만큼 그대로 보여 준다. 자동 경유지가 가까워도 합치지 않는다.
-        // 다만 두 경로가 완벽히 동일할 때(최대 이격 100m 미만 · 거리 차 100m 이내 · 시간 차 30초 이내)만
-        // RECOMMEND 1개로 합친다. 조금이라도 다르면 2개 모두 표시한다.
-        var options = built
-        var identicalRoutes = false
-        if let recommendBase, let timeBase, let recommended = recommendOption.option,
-           maxSeparation(between: recommendBase, and: timeBase) < identicalMaxSepM,
-           abs(recommendBase.distanceM - timeBase.distanceM) <= identicalDistanceToleranceM,
-           abs(recommendBase.durationSec - timeBase.durationSec) <= identicalDurationToleranceSec {
-            options = [recommended]
-            identicalRoutes = true
+        // 완전히 동일한 경로(최대 이격 100m 미만 · 거리 차 100m 이내 · 시간 차 30초 이내)끼리 합치고,
+        // 어떤 후보들이 동일한지 안내 문구로 남긴다. 조금이라도 다르면 그대로 보여 준다.
+        let grouped = identicalRouteGroups(optionCandidates.map { (id: $0.id, base: $0.base) })
+        var options: [RouteOption] = []
+        for index in grouped.representativeIndices {
+            options.append(optionCandidates[index].option)
         }
-        // 기본 선택은 소요 시간이 더 짧은 쪽. 같으면 먼저 들어온 RECOMMEND.
+        // 기본 선택은 소요 시간이 더 짧은 쪽. 같으면 먼저 들어온 후보.
         let defaultID = options.reduce(options[0]) { best, item in
             item.durationSeconds < best.durationSeconds ? item : best
         }.id
@@ -2705,24 +2720,24 @@ enum KakaoRecommendedRoutePlanner {
             ? "카카오 경로 후보 \(options.count)개 · 자동 경유지 \(maxAuto)곳 자동 등록"
             : "카카오 경로 후보 \(options.count)개 · 자동 경유지 없음"
         let diagnostic = "후보 \(options.count)개 · " + notes.joined(separator: " · ")
-            + (identicalRoutes ? " · 추천·최단 동일" : "")
+            + (grouped.notice.map { " · \($0)" } ?? "")
         return .planned(Plan(options: options,
                              defaultOptionID: defaultID,
                              note: planNote,
                              diagnostic: diagnostic,
-                             identicalRoutes: identicalRoutes))
+                             identicalNotice: grouped.notice))
     }
 
     /// 후보 경로 1개에서 자동 경유지(최대 4곳)를 뽑고, 자동 경유지를 끼운 경로를 다시 받아
     /// 도착 시간 증가를 검증한다. 성공하면 RouteOption을 돌려준다.
-    /// - `other`가 있으면(두 후보가 1km 이상 갈라졌을 때) 다른 경로선과 400m 이상 떨어진
+    /// - `others`가 있으면(다른 후보와 1km 이상 갈라졌을 때) 다른 경로선(들)과 400m 이상 떨어진
     ///   연속 갈라진 구간(segment)에서만 안전한 지점을 고른다. 갈라진 구간에 지점을 못 찾으면
     ///   합쳐진 구간(위치 비율 50%)으로 대체하지 않고, 자동 경유지 없이 안내 문구만 남긴다.
     /// - 후보별 도착 시간 검증 시도는 최대 3회로 캡을 걸어 팝업 로딩 지연을 막는다.
     /// - 자동 경유지 추출·검증이 모두 실패해도 초기 경로(10km 이상)를 받았으면 nil로 버리지 않고
     ///   자동 경유지 없는 RouteOption을 돌려줘 지도 확인 팝업을 띄운다(차로 자동 전송하지 않는다).
     private static func option(for base: RouteData?, priority: String,
-                               other: RouteData?,
+                               others: [RouteData],
                                originLat: Double, originLon: Double,
                                manualWaypoints: [StopDraft], final: StopDraft,
                                apiKey: String,
@@ -2743,10 +2758,10 @@ enum KakaoRecommendedRoutePlanner {
         var candidateSets: [[AutoWaypointCandidate]] = []
         var candidateNote = ""
 
-        if let other {
-            // 1. 두 후보가 1km 이상 갈라짐: 연속 갈라진 구간(400m+)에서만 고른다.
+        if !others.isEmpty {
+            // 1. 다른 후보(들)과 1km 이상 갈라짐: 연속 갈라진 구간(400m+)에서만 고른다.
             //    갈라진 구간에 안전한 지점이 없으면 합쳐진 구간(50% 비율)으로 도망가지 않는다.
-            candidateSets = divergentCandidateSets(in: base, other: other,
+            candidateSets = divergentCandidateSets(in: base, others: others,
                                                    wanted: wanted, slots: slots,
                                                    context: context)
             if candidateSets.isEmpty {
@@ -2807,7 +2822,8 @@ enum KakaoRecommendedRoutePlanner {
             let merged = mergedPlaces(manual: manualWaypoints, auto: chosen, base: base)
             let check = await fetch(originLat: originLat, originLon: originLon,
                                     waypoints: merged.places, final: final.place,
-                                    apiKey: apiKey, priority: priority)
+                                    apiKey: apiKey, priority: apiPriority(for: priority),
+                                    avoid: apiAvoid(for: priority))
             guard let checkRoute = check.route else {
                 failureNotes.append("\(chosen.count)곳 재경로 실패(\(check.reason ?? "응답 없음"))")
                 // 네트워크가 끊긴 채 남은 검증을 반복하면 기다리기만 하므로 바로 팝업으로 넘어간다.
@@ -2870,7 +2886,7 @@ enum KakaoRecommendedRoutePlanner {
             let hint = switchHint(kms: autoKms, highways: autoHighways)
             let builtOption = RouteOption(
                 id: priority,
-                label: priority == "RECOMMEND" ? "추천 (큰길 우선)" : "최단 시간",
+                label: candidateLabel(for: priority),
                 distanceMeters: checkRoute.distanceM,
                 durationSeconds: checkRoute.durationSec,
                 polyline: checkRoute.points.map {
@@ -2906,7 +2922,7 @@ enum KakaoRecommendedRoutePlanner {
                                     note: String) -> RouteOption {
         RouteOption(
             id: priority,
-            label: priority == "RECOMMEND" ? "추천 (큰길 우선)" : "최단 시간",
+            label: candidateLabel(for: priority),
             distanceMeters: base.distanceM,
             durationSeconds: base.durationSec,
             polyline: base.points.map {
@@ -3066,18 +3082,26 @@ enum KakaoRecommendedRoutePlanner {
         return pairs.joined(separator: " / ") + " 전 자동 전환"
     }
 
-    /// base의 정점마다 other 경로선(샘플 점)까지의 최소 직선거리(m)를 구한다.
+    /// base의 정점마다 other 경로선들(샘플 점)까지의 최소 직선거리(m)를 구한다.
     /// 비교는 기준점을 원점으로 한 등장방형 평면 근사(수십 km 범위에서 오차 수 m 이내)로 빠르게 한다.
     private static func distancesToRoute(from points: [(lat: Double, lon: Double, alongM: Double)],
-                                         to other: RouteData) -> [Double] {
-        let samples = sampledPoints(other, maxCount: divergentCompareSampleCount)
-        guard !samples.isEmpty, let origin = points.first else {
+                                         to others: [RouteData]) -> [Double] {
+        guard let origin = points.first else {
             return [Double](repeating: 0, count: points.count)
         }
         let mPerLat = 111_320.0
         let mPerLon = 111_320.0 * max(0.01, cos(origin.lat * .pi / 180))
-        let sampleX = samples.map { ($0.lon - origin.lon) * mPerLon }
-        let sampleY = samples.map { ($0.lat - origin.lat) * mPerLat }
+        var sampleX: [Double] = []
+        var sampleY: [Double] = []
+        for other in others {
+            for sample in sampledPoints(other, maxCount: divergentCompareSampleCount) {
+                sampleX.append((sample.lon - origin.lon) * mPerLon)
+                sampleY.append((sample.lat - origin.lat) * mPerLat)
+            }
+        }
+        guard !sampleX.isEmpty else {
+            return [Double](repeating: 0, count: points.count)
+        }
         var result = [Double](repeating: 0, count: points.count)
         for (index, point) in points.enumerated() {
             let x = (point.lon - origin.lon) * mPerLon
@@ -3128,11 +3152,11 @@ enum KakaoRecommendedRoutePlanner {
     /// - 설정 전환 거리 + 1km 이상 떨어진 지점을 우선하고, 구간 전체가 더 가까우면
     ///   출발지 1.5km 이상 지점을 고르되 그 경유지의 switchKm을 안전하게 줄인다.
     /// - 안전한 지점을 하나도 못 찾으면 빈 배열(합쳐진 구간 50%로 대체하지 않는다).
-    private static func divergentCandidateSets(in base: RouteData, other: RouteData,
+    private static func divergentCandidateSets(in base: RouteData, others: [RouteData],
                                                wanted: Int, slots: Int,
                                                context: SwitchContext) -> [[AutoWaypointCandidate]] {
         guard slots >= 1 else { return [] }
-        let distances = distancesToRoute(from: base.points, to: other)
+        let distances = distancesToRoute(from: base.points, to: others)
         let all = divergentSegments(in: base, distances: distances)
         // 짧은 노이즈 구간 제거를 위해 구간 길이 500m 이상을 우선한다.
         let long = all.filter { segmentLengthM($0, in: base) >= divergentSegmentMinLenM }
@@ -3367,13 +3391,78 @@ enum KakaoRecommendedRoutePlanner {
             durationSeconds: route.durationSec))
     }
 
+    /// 후보 id(RECOMMEND·TIME·FREE)를 카카오 길찾기 priority 파라미터로 바꾼다.
+    /// 무료 도로(FREE)는 추천 경로 우선순위에 avoid=toll을 붙인다.
+    private static func apiPriority(for priority: String) -> String {
+        priority == "TIME" ? "TIME" : "RECOMMEND"
+    }
+
+    /// 후보 id별 카카오 길찾기 avoid 파라미터(무료 도로 후보만 유료도로 제외).
+    private static func apiAvoid(for priority: String) -> String? {
+        priority == "FREE" ? "toll" : nil
+    }
+
+    /// 팝업 카드에 보여 줄 후보 이름.
+    private static func candidateLabel(for priority: String) -> String {
+        switch priority {
+        case "RECOMMEND": return "추천 (큰길 우선)"
+        case "TIME": return "최단 시간"
+        case "FREE": return "무료 도로"
+        default: return priority
+        }
+    }
+
+    /// 동일 경로 안내 문구에 쓸 짧은 후보 이름.
+    private static func noticeLabel(for priority: String) -> String {
+        switch priority {
+        case "RECOMMEND": return "추천(큰길 우선)"
+        case "TIME": return "최단 시간"
+        case "FREE": return "무료 도로"
+        default: return priority
+        }
+    }
+
+    /// 후보 경로 목록에서 완전히 동일한 경로(최대 이격 100m 미만 · 거리 차 100m 이내 · 시간 차 30초 이내)를
+    /// 하나로 묶는다. 반환: 표시할 대표 인덱스 순서(첫 등장 순)와 동일 안내 문구.
+    private static func identicalRouteGroups(_ bases: [(id: String, base: RouteData)])
+        -> (representativeIndices: [Int], notice: String?) {
+        var groups: [[Int]] = []
+        for (index, item) in bases.enumerated() {
+            if let g = groups.firstIndex(where: { group in
+                guard let first = group.first else { return false }
+                let rep = bases[first].base
+                return maxSeparation(between: rep, and: item.base) < identicalMaxSepM
+                    && abs(rep.distanceM - item.base.distanceM) <= identicalDistanceToleranceM
+                    && abs(rep.durationSec - item.base.durationSec) <= identicalDurationToleranceSec
+            }) {
+                groups[g].append(index)
+            } else {
+                groups.append([index])
+            }
+        }
+        let representatives = groups.compactMap { $0.first }
+        let notices: [String] = groups.compactMap { group in
+            guard group.count >= 2 else { return nil }
+            let labels = group.map { noticeLabel(for: bases[$0].id) }
+            if group.count >= 3 {
+                return "\(labels.joined(separator: "·")) 경로가 동일해 하나만 표시해요"
+            }
+            // 동일해 합친 둘 말에 다른 후보가 남아 있으면 "하나만"을 붙이지 않고 솔직하게 쓴다.
+            return representatives.count == 1
+                ? "\(labels[0])과 \(labels[1]) 경로가 동일해 하나만 표시해요"
+                : "\(labels[0])과 \(labels[1]) 경로가 동일해요"
+        }
+        return (representatives, notices.isEmpty ? nil : notices.joined(separator: " / "))
+    }
+
     /// 카카오 길찾기 1회 호출. 실패 사유를 버리지 않고 FetchOutcome으로 돌려준다.
     /// - 요청 파라미터: origin=경도,위도 / destination=경도,위도 / waypoints=경도,위도|... / priority=RECOMMEND|TIME.
     /// - HTTP 상태 코드를 확인하고, 카카오 result_code != 0 이면 오류 문구(result_msg)를 함께 남긴다.
     /// - 시간 초과는 이미 충분히 기다렸으므로 다시 보내지 않고, 그 밖의 연결 오류만 0.3초 뒤 한 번 재시도한다.
     private static func fetch(originLat: Double, originLon: Double,
                               waypoints: [DestinationPlace], final: DestinationPlace,
-                              apiKey: String, priority: String = "RECOMMEND") async -> FetchOutcome {
+                              apiKey: String, priority: String = "RECOMMEND",
+                              avoid: String? = nil) async -> FetchOutcome {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
             return FetchOutcome.fail("REST API 키 없음")
@@ -3389,6 +3478,9 @@ enum KakaoRecommendedRoutePlanner {
             items.append(URLQueryItem(
                 name: "waypoints",
                 value: waypoints.map { "\($0.longitude),\($0.latitude)" }.joined(separator: "|")))
+        }
+        if let avoid, !avoid.isEmpty {
+            items.append(URLQueryItem(name: "avoid", value: avoid))
         }
         components.queryItems = items
         guard let url = components.url else {
@@ -3539,8 +3631,8 @@ struct PendingRoutePlan: Identifiable {
     /// 사용자가 원래 고른 수동 경유지. '경유지 없이 전송'에 그대로 쓴다.
     var manualWaypoints: [StopDraft]
     var finalStop: StopDraft
-    /// 추천(큰길 우선)과 최단 시간 경로가 완전히 동일해 1개로 합쳐졌는지(0.1.19).
-    var identicalRoutes: Bool = false
+    /// 동일한 경로라 합쳐진 후보가 있을 때의 안내 문구(0.1.20).
+    var identicalNotice: String? = nil
     /// 후보 id로 경로를 찾는다.
     func option(id: String) -> KakaoRecommendedRoutePlanner.RouteOption? {
         options.first { $0.id == id }
@@ -3615,24 +3707,24 @@ struct RouteCompareSheet: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 if pending.options.count > 1 {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         ForEach(pending.options) { option in
-                            optionCard(option)
+                            optionCard(option, compact: pending.options.count >= 3)
                         }
                     }
                 } else {
                     singleOptionRow(selectedOption)
-                    if pending.identicalRoutes {
-                        HStack(spacing: 6) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(DriveTheme.green)
-                            Text("추천(큰길 우선)과 최단 시간 경로가 동일해 하나만 표시해요")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(DriveTheme.textPrimary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                        }
+                }
+                if let notice = pending.identicalNotice {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(DriveTheme.green)
+                        Text(notice)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(DriveTheme.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
                     }
                 }
                 HStack(spacing: 8) {
@@ -3643,7 +3735,7 @@ struct RouteCompareSheet: View {
                         .foregroundStyle(DriveTheme.textSecondary)
                 }
                 Text(pending.options.count > 1
-                     ? "파란 선은 선택한 카카오 경로이고 연보라 선은 다른 후보입니다. 테슬라가 잡은 길이 아니며, 경유지 때문에 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다."
+                     ? "파란 선은 선택한 카카오 경로이고 연보라·민트 선은 다른 후보입니다. 테슬라가 잡은 길이 아니며, 경유지 때문에 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다."
                      : (selectedOption.autoWaypoints.isEmpty
                         ? "파란 선은 카카오 추천경로입니다(자동 경유지 없음 · 목적지만 전송). 테슬라가 잡은 길이 아니며, 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다."
                         : "파란 선은 자동 경유지를 넣은 카카오 추천경로입니다. 테슬라가 잡은 길이 아니며, 경유지 때문에 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다."))
@@ -3717,27 +3809,29 @@ struct RouteCompareSheet: View {
         return "주황 핀: 자동 경유지 \(option.autoWaypoints.count)곳\(hint)"
     }
 
-    /// 후보가 2개일 때 나란히 놓는 선택 카드. 선택된 카드는 파란 테두리·은은한 파란 배경.
-    private func optionCard(_ option: KakaoRecommendedRoutePlanner.RouteOption) -> some View {
+    /// 후보가 2~3개일 때 나란히 놓는 선택 카드. 선택된 카드는 파란 테두리·은은한 파란 배경.
+    /// 후보가 3개면 폭이 좁아 글자를 조금 줄인다(compact).
+    private func optionCard(_ option: KakaoRecommendedRoutePlanner.RouteOption, compact: Bool = false) -> some View {
         let isSelected = option.id == selectedOption.id
         return Button {
             withAnimation(.easeInOut(duration: 0.15)) { selectedID = option.id }
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(option.label)
-                    .font(.system(size: 14, weight: .bold))
+                    .font(.system(size: compact ? 12 : 14, weight: .bold))
                     .foregroundStyle(isSelected ? DriveTheme.textPrimary : DriveTheme.textSecondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(compact ? 0.6 : 0.75)
                 Text(cardSummary(distanceM: option.distanceMeters,
                                  durationSec: option.durationSeconds))
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: compact ? 11 : 13, weight: .semibold))
                     .foregroundStyle(isSelected ? DriveTheme.textPrimary : DriveTheme.textSecondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, compact ? 8 : 12)
+            .padding(.vertical, compact ? 8 : 10)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(isSelected ? DriveTheme.blue.opacity(0.22) : DriveTheme.cardRaised)
@@ -4020,17 +4114,21 @@ struct RouteCompareMapView: UIViewRepresentable {
                 boundsPoints.append(contentsOf: points)
             }
 
-            // 비선택 후보: 연보라(#BF5AF2, 투명도 0.80)·낮은 zIndex로 먼저 그린다.
-            for candidate in parent.candidates where candidate.id != selectedID {
+            // 비선택 후보: 첫 번째는 연보라(#BF5AF2, 투명도 0.80), 두 번째(3개 후보일 때)는 민트(#30D1C7)로
+            // 구분해 그린다.
+            let unselected = parent.candidates.filter { $0.id != selectedID }
+            for (index, candidate) in unselected.enumerated() {
                 let points = pointsByID[candidate.id] ?? []
                 guard points.count > 1 else { continue }
                 let line = KNMapCreatePolyline()
                 for point in points {
                     KNMapPolylineAddPoint(line, point)
                 }
-                line.lineColor = UIColor(red: 0.749, green: 0.353, blue: 0.949, alpha: 0.80)
-                line.lineWidth = 4.5
-                line.priority = 5
+                line.lineColor = index == 0
+                    ? UIColor(red: 0.749, green: 0.353, blue: 0.949, alpha: 0.80)
+                    : UIColor(red: 0.188, green: 0.820, blue: 0.780, alpha: 0.80)
+                line.lineWidth = index == 0 ? 4.5 : 4.0
+                line.priority = index == 0 ? 5 : 4
                 KNMapAddPolyline(map, line)
             }
 
