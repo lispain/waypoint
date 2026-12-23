@@ -857,10 +857,24 @@ struct DestinationView: View {
     // MARK: - 집/회사
 
     private var homeCompanyRow: some View {
-        HStack(spacing: 10) {
-            homeCompanyCard(title: "집", icon: .home, kind: .home, enabled: model.homePlace != nil)
-            homeCompanyCard(title: "회사", icon: .company, kind: .company,
-                            enabled: model.companyPlace != nil)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                homeCompanyCard(title: "집", icon: .home, kind: .home, enabled: model.homePlace != nil)
+                homeCompanyCard(title: "회사", icon: .company, kind: .company,
+                                enabled: model.companyPlace != nil)
+            }
+            // 버튼 우상단 초록 점의 의미를 알려 주는 한 줄 범례.
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(DriveTheme.green)
+                    .frame(width: 6, height: 6)
+                Text("즐겨찾기 경로 저장됨")
+                    .font(.system(size: 11))
+                    .foregroundStyle(DriveTheme.textSecondary)
+            }
+            .padding(.leading, 4)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("초록 점: 즐겨찾기 경로 저장됨")
         }
     }
 
@@ -872,7 +886,8 @@ struct DestinationView: View {
         let selected = finalStop?.kind == kind
         let direction: CommuteDirection = kind == .company ? .toWork : .toHome
         let hasPreset = commutePreset(for: direction) != nil
-        let dotColor: Color = kind == .home ? DriveTheme.green : DriveTheme.blue
+        // 집·회사 모두 같은 초록 점으로 통일한다(즐겨찾기 경로가 저장돼 있음).
+        let dotColor = DriveTheme.green
         let hint = direction == .toWork ? "더블탭 · 출근 경로" : "더블탭 · 퇴근 경로"
         let card = HStack(spacing: 10) {
             DestinationIconView(icon: icon, size: 26)
