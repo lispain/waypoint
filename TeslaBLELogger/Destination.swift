@@ -1381,7 +1381,7 @@ struct DestinationView: View {
         min(max(autoSwitchKm.rounded(), 2), 10)
     }
 
-    /// 고속도로 경유지 전환 거리 설정(0.7.162). 기본은 접혀 있고, 펼치면 2~10km 슬라이더로 조정한다.
+    /// 고속도로(고속화도로) 경유지 자동 전환 거리 설정(0.7.162). 기본은 접혀 있고, 펼치면 2~10km 슬라이더로 조정한다.
     private var highwaySwitchDistanceSection: some View {
         VStack(spacing: 10) {
             Button {
@@ -1391,10 +1391,10 @@ struct DestinationView: View {
             } label: {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("고속도로 경유지 전환 거리")
+                        Text("고속도로(고속화도로) 경유지 자동 전환 거리")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(DriveTheme.textPrimary)
-                        Text("고속도로상 경유지는 기본 \(Int(clampedHighwayAutoSwitchKm)) km 전에 자동 전환해요")
+                        Text("고속도로(고속화도로) 경유지는 기본 \(Int(clampedHighwayAutoSwitchKm)) km 전에 자동 전환해요")
                             .font(.system(size: 12))
                             .foregroundStyle(DriveTheme.textSecondary)
                             .multilineTextAlignment(.leading)
@@ -1411,12 +1411,12 @@ struct DestinationView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("고속도로 경유지 전환 거리 설정")
+            .accessibilityLabel("고속도로(고속화도로) 경유지 자동 전환 거리 설정")
 
             if highwaySwitchSettingsExpanded {
                 VStack(spacing: 6) {
                     HStack(spacing: 8) {
-                        Text("고속도로 경유지 전환 거리")
+                        Text("고속도로(고속화도로) 경유지 자동 전환 거리")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(DriveTheme.textSecondary)
                         Spacer(minLength: 8)
@@ -2092,8 +2092,8 @@ enum KakaoRecommendedRoutePlanner {
         var insertions: [(index: Int, stop: StopDraft)]
         /// 권장 자동 전환 거리(km). 고속도로 경유지가 있으면 5km, 일반 도로면 2km.
         var switchKm: Double
-        /// 자동 경유지가 고속도로(자동차전용도로 포함) 위에 있는지.
-        /// true면 전송 시 사용자가 정한 고속도로 경유지 전환 거리를 적용한다.
+        /// 자동 경유지가 고속도로(고속화도로) 위에 있는지.
+        /// true면 전송 시 사용자가 정한 고속도로(고속화도로) 경유지 자동 전환 거리를 적용한다.
         var usesHighwayWaypoint: Bool = false
         var note: String
         /// 지도 확인 팝업용: 자동 경유지를 넣은 추천경로의 경로선·거리·소요시간.
@@ -2555,6 +2555,7 @@ struct RouteCompareMapView: UIViewRepresentable {
                     map.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                     map.mapTheme = KNMapNightTheme()
                     map.isVisibleTraffic = false
+                    KNMapHideUserLocation(map)
                     container.addSubview(map)
                     mapView = map
                     appliedKey = ""
@@ -2688,6 +2689,7 @@ struct RouteCompareMapView: UIViewRepresentable {
             appliedKey = key
 
             KNMapClearOverlays(map)
+            KNMapHideUserLocation(map)
 
             let originalPoints = parent.original.map { katecPoint(sdk, $0) }
             let routePoints = parent.recommended.map { katecPoint(sdk, $0) }
@@ -2715,13 +2717,21 @@ struct RouteCompareMapView: UIViewRepresentable {
                 KNMapAddPolyline(map, line)
             }
 
+            // 출발지 점(파랑 원, 0.1.5). 추천경로 첫 좌표를 출발지로 표시한다.
+            if let startCoordinate = parent.recommended.first {
+                let startPoint = katecPoint(sdk, startCoordinate)
+                boundsPoints.append(startPoint)
+                let startMarker = KNMapCreateMarker(startPoint)
+                startMarker.icon = Self.startIcon()
+                startMarker.priority = 19
+                KNMapAddMarker(map, startMarker)
+            }
+
             for (index, coordinate) in parent.autoWaypoints.enumerated() {
                 let point = katecPoint(sdk, coordinate)
                 boundsPoints.append(point)
                 let marker = KNMapCreateMarker(point)
-                if let icon = Self.markerIcon(symbol: "mappin.circle.fill", tint: .systemOrange) {
-                    marker.icon = icon
-                }
+                marker.icon = Self.waypointIcon()
                 marker.tag = index + 1
                 marker.priority = 20
                 KNMapAddMarker(map, marker)
@@ -2730,9 +2740,7 @@ struct RouteCompareMapView: UIViewRepresentable {
             let destinationPoint = katecPoint(sdk, parent.destination)
             boundsPoints.append(destinationPoint)
             let destinationMarker = KNMapCreateMarker(destinationPoint)
-            if let icon = Self.markerIcon(symbol: "flag.circle.fill", tint: .systemRed) {
-                destinationMarker.icon = icon
-            }
+            destinationMarker.icon = Self.destinationIcon()
             destinationMarker.priority = 21
             KNMapAddMarker(map, destinationMarker)
 
@@ -2758,10 +2766,69 @@ struct RouteCompareMapView: UIViewRepresentable {
             return FloatPoint(x: Float(katec.x), y: Float(katec.y))
         }
 
-        private static func markerIcon(symbol: String, tint: UIColor) -> UIImage? {
-            let config = UIImage.SymbolConfiguration(pointSize: 28, weight: .bold)
-            return UIImage(systemName: symbol, withConfiguration: config)?
-                .withTintColor(tint, renderingMode: .alwaysOriginal)
+        /// 출발지 점 아이콘(파랑 원 + 흰 테두리, 지름 16pt, 0.1.5).
+        private static func startIcon() -> UIImage {
+            badgeIcon(fill: .systemBlue, symbol: nil, diameter: 16, borderWidth: 2)
+        }
+
+        /// 자동 경유지 핀 아이콘(주황 원 + 흰 테두리 + 흰 mappin, 지름 30pt, 0.1.5).
+        private static func waypointIcon() -> UIImage {
+            badgeIcon(fill: .systemOrange, symbol: "mappin", diameter: 30, borderWidth: 2.5)
+        }
+
+        /// 최종 목적지 핀 아이콘(빨강 원 + 흰 테두리 + 흰 flag.fill, 지름 32pt, 0.1.5).
+        private static func destinationIcon() -> UIImage {
+            badgeIcon(fill: .systemRed, symbol: "flag.fill", diameter: 32, borderWidth: 2.5)
+        }
+
+        /// KNMapMarker.icon에 넘길 핀 배지를 투명 배경 위에 실제 RGB 색으로 직접 그린다(0.1.5).
+        /// SF Symbol을 그대로 넘기면 KNSDK가 템플릿/라벨 색(검은 원 + 회색 기호)으로 그려
+        /// 주황·빨강이 사라지므로, 원형 배지·흰 테두리·흰 기호를 비트맵으로 굽는다.
+        private static func badgeIcon(fill: UIColor,
+                                      symbol: String?,
+                                      diameter: CGFloat,
+                                      borderWidth: CGFloat) -> UIImage {
+            let size = CGSize(width: diameter, height: diameter)
+            let format = UIGraphicsImageRendererFormat()
+            format.opaque = false
+            format.scale = max(UIScreen.main.scale, 2)
+            let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                let cg = context.cgContext
+                let bounds = CGRect(origin: .zero, size: size)
+                let fillColor = fill.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+                // 흰 테두리 원
+                cg.setFillColor(UIColor.white.cgColor)
+                cg.fillEllipse(in: bounds.insetBy(dx: borderWidth / 2, dy: borderWidth / 2))
+                // 안쪽 컬러 원
+                cg.setFillColor(fillColor.cgColor)
+                cg.fillEllipse(in: bounds.insetBy(dx: borderWidth, dy: borderWidth))
+                guard let symbol, let glyph = whiteSymbol(symbol, pointSize: diameter * 0.55) else { return }
+                let glyphSize = glyph.size
+                glyph.draw(in: CGRect(x: (diameter - glyphSize.width) / 2,
+                                      y: (diameter - glyphSize.height) / 2,
+                                      width: glyphSize.width,
+                                      height: glyphSize.height))
+            }
+            return image.withRenderingMode(.alwaysOriginal)
+        }
+
+        /// SF Symbol을 흰색 글리프로 굽는다(0.1.5).
+        /// 심볼을 기본(검은) 색으로 그린 뒤 sourceIn 블렌드로 흰색을 덮어, 틴트·팔레트 API의
+        /// 렌더링 모드 차이에 기대지 않고 알파 모양만 남긴다.
+        private static func whiteSymbol(_ symbol: String, pointSize: CGFloat) -> UIImage? {
+            let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .bold)
+            guard let base = UIImage(systemName: symbol, withConfiguration: config) else { return nil }
+            let size = base.size
+            guard size.width > 0, size.height > 0 else { return base }
+            let format = UIGraphicsImageRendererFormat()
+            format.opaque = false
+            format.scale = max(UIScreen.main.scale, 2)
+            return UIGraphicsImageRenderer(size: size, format: format).image { context in
+                base.draw(in: CGRect(origin: .zero, size: size))
+                context.cgContext.setBlendMode(.sourceIn)
+                context.cgContext.setFillColor(UIColor.white.cgColor)
+                context.cgContext.fill(CGRect(origin: .zero, size: size))
+            }
         }
         #endif
 

@@ -68,6 +68,13 @@ static inline void KNMapClearOverlays(KNMapView *map) {
     [map removeMarkersAll];
 }
 
+/// KNMapView가 처음부터 켜 두는 기본 내 위치 마커(파란 화살표)·안내선을 끈다(0.1.5).
+/// 추천경로 확인 팝업은 경로 선과 핀만 보여야 하고, 기본 마커는 초기 좌표(서울 중심)에 크게 떠서 가린다.
+static inline void KNMapHideUserLocation(KNMapView *map) {
+    map.userLocation.isVisible = NO;
+    map.userLocation.isVisibleGuideLine = NO;
+}
+
 /// 지도 화면을 min~max KATEC 영역에 맞춘다.
 static inline void KNMapFitRegion(KNMapView *map, FloatPoint minPoint, FloatPoint maxPoint) {
     KNMapCoordinateRegion *region = [KNMapCoordinateRegion regionWithMin:minPoint max:maxPoint];
