@@ -2451,8 +2451,12 @@ enum KakaoRecommendedRoutePlanner {
         /// "추천 (큰길 우선)" / "최단 시간" / "무료 도로"
         var label: String
         /// 무료 도로(FREE, 유료도로 제외 avoid=toll) 후보인지.
-        /// 팝업 전송 버튼 위 주의 문구를 이 후보를 골랐을 때만 보여 준다(0.7.184).
+        /// 팝업 전송 버튼 위 주의 문구를 'FSD가 자기 가고 싶은 유료 도로로 휙 갈 수 있어요'로 보여 준다(0.1.24부터 다른 경로도 'FSD가 자기 가고 싶은 길로 휙 갈 수 있어요' 문구를 항상 보여 준다).
         var isFreeRoad: Bool { id == "FREE" }
+        /// 후보별 고정 색(0.1.24). 선택이 바뀌어도 이 후보의 색은 그대로다.
+        /// 지도 선(uiColor)과 카드 테두리·배경(color)이 같은 값을 쓴다.
+        var color: Color { KakaoRecommendedRoutePlanner.fixedColor(for: id) }
+        var uiColor: UIColor { KakaoRecommendedRoutePlanner.fixedUIColor(for: id) }
         /// 자동 경유지를 넣은 경로의 거리·예상 소요시간.
         var distanceMeters: Double
         var durationSeconds: Double
@@ -2474,6 +2478,25 @@ enum KakaoRecommendedRoutePlanner {
         var autoWaypointNote: String? = nil
         /// 경유지별로 실제 적용되는 자동 전환 거리(km). mergedWaypoints와 같은 순서다.
         var perStopSwitchKm: [Double] = []
+    }
+
+    /// 경로 후보별 고정 색(0.1.24): 추천(큰길 우선)=파랑(#0A84FF), 최단 시간=연보라(#BF5AF2), 무료 도로=민트(#30D1C7).
+    /// 그 밖의 id(출퇴근 미리보기 등)는 파랑이다. 카드를 탭해 선택이 바뀌어도 색이 뒤바뀌지 않는다.
+    static func fixedColor(for id: String) -> Color {
+        switch id {
+        case "TIME": return Color(red: 0.749, green: 0.353, blue: 0.949) // #BF5AF2 연보라
+        case "FREE": return Color(red: 0.188, green: 0.820, blue: 0.780) // #30D1C7 민트
+        default: return Color(red: 0.039, green: 0.518, blue: 1.0)       // #0A84FF 파랑 (추천·기본)
+        }
+    }
+
+    /// fixedColor(for:)와 같은 색을 지도(KNSDK) 선에 쓴다.
+    static func fixedUIColor(for id: String) -> UIColor {
+        switch id {
+        case "TIME": return UIColor(red: 0.749, green: 0.353, blue: 0.949, alpha: 1)
+        case "FREE": return UIColor(red: 0.188, green: 0.820, blue: 0.780, alpha: 1)
+        default: return UIColor(red: 0.039, green: 0.518, blue: 1.0, alpha: 1)
+        }
     }
 
     struct Plan {
@@ -3744,8 +3767,9 @@ struct RouteCandidateOverlay: Identifiable {
     var autoWaypoints: [CLLocationCoordinate2D]
 }
 
-/// 카카오 추천경로(추천·최단 시간)를 지도에서 비교·선택하는 팝업.
-/// 선택한 카드의 경로는 파란 실선, 다른 후보는 연보라(#BF5AF2) 실선으로 함께 보여 준다.
+/// 카카오 추천경로(추천·최단 시간·무료 도로)를 지도에서 비교·선택하는 팝업.
+/// 후보마다 고정 색이 있다(추천=파랑, 최단 시간=연보라, 무료 도로=민트). 선택한 후보의 경로는
+/// 두껍고 선명하게, 다른 후보는 같은 색의 얇은 반투명 선으로 함께 보여 준다.
 /// 주황 핀은 선택한 경로의 자동 경유지, 빨강 핀은 최종 목적지다.
 struct RouteCompareSheet: View {
     var pending: PendingRoutePlan
@@ -3827,11 +3851,7 @@ struct RouteCompareSheet: View {
                         .font(.system(size: 13))
                         .foregroundStyle(DriveTheme.textSecondary)
                 }
-                Text(pending.options.count > 1
-                     ? "파란 선은 선택한 카카오 경로이고 연보라·민트 선은 다른 후보입니다. 테슬라가 잡은 길이 아니며, 경유지 때문에 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다."
-                     : (selectedOption.autoWaypoints.isEmpty
-                        ? "파란 선은 카카오 추천경로입니다(자동 경유지 없음 · 목적지만 전송). 테슬라가 잡은 길이 아니며, 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다."
-                        : "파란 선은 자동 경유지를 넣은 카카오 추천경로입니다. 테슬라가 잡은 길이 아니며, 경유지 때문에 길이 이상하게 돌아가지 않는지 눈으로 확인하는 용도입니다."))
+                Text("경유지 지정이 잘못됐을 수 있으니 지도에서 경로를 확인한 뒤 전송해 주세요.")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -3856,9 +3876,7 @@ struct RouteCompareSheet: View {
                         .stroke(DriveTheme.stroke, lineWidth: 1))
                     .transition(.opacity)
                 }
-                if selectedOption.isFreeRoad {
-                    freeRoadWarningBanner
-                }
+                routeWarningBanner(selectedOption)
                 DrivePrimaryButton(title: "이 경로로 전송", tint: DriveTheme.blue,
                                    enabled: !isSendingDestination,
                                    dimmed: !vehicleConnected) {
@@ -3896,12 +3914,14 @@ struct RouteCompareSheet: View {
         }
     }
 
-    /// 무료 도로(FREE) 후보를 선택했을 때만 전송 버튼 바로 위에 보여 주는 주의 문구(0.7.184).
-    private static let freeRoadWarning = "⚠️ 경유지 일부만으로 지정한 경로라 차량이 유료 도로로 갈 수 있어요. 주행 중 항상 주의를 기울여 주세요."
+    /// 전송 버튼 바로 위에 보여 주는 주의 문구(0.1.21 무료 도로 전용 → 0.1.24 모든 경로, FSD 문구 반영).
+    /// 무료 도로(FREE)는 유료 도로로, 그 밖의 경로는 다른 길로 FSD가 휙 갈 수 있다는 문구다.
+    private static let freeRoadWarning = "⚠️ 경유지 일부만으로 지정한 경로라 FSD가 자기 가고 싶은 유료 도로로 휙 갈 수 있어요. 주행 중 항상 주의를 기울여 주세요."
+    private static let otherRouteWarning = "⚠️ 경유지 일부만으로 지정한 경로라 FSD가 자기 가고 싶은 길로 휙 갈 수 있어요. 주행 중 항상 주의를 기울여 주세요."
 
     /// 주황/노란색 작은 글씨 1~2줄 + 연한 주황 둥근 배경. 폭이 좁으면 자동으로 줄바꿈한다.
-    private var freeRoadWarningBanner: some View {
-        Text(Self.freeRoadWarning)
+    private func routeWarningBanner(_ option: KakaoRecommendedRoutePlanner.RouteOption) -> some View {
+        Text(option.isFreeRoad ? Self.freeRoadWarning : Self.otherRouteWarning)
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(DriveTheme.orange)
             .multilineTextAlignment(.leading)
@@ -3925,10 +3945,12 @@ struct RouteCompareSheet: View {
         return "주황 핀: 자동 경유지 \(option.autoWaypoints.count)곳\(hint)"
     }
 
-    /// 후보가 2~3개일 때 나란히 놓는 선택 카드. 선택된 카드는 파란 테두리·은은한 파란 배경.
+    /// 후보가 2~3개일 때 나란히 놓는 선택 카드. 후보마다 고정 색(파랑·연보라·민트)이 있다.
+    /// 선택된 카드는 그 색의 굵은 테두리(2)와 연한 같은 색 배경, 미선택 카드는 같은 색의 얇은 테두리(1).
     /// 후보가 3개면 폭이 좁아 글자를 조금 줄인다(compact).
     private func optionCard(_ option: KakaoRecommendedRoutePlanner.RouteOption, compact: Bool = false) -> some View {
         let isSelected = option.id == selectedOption.id
+        let tint = option.color
         return Button {
             withAnimation(.easeInOut(duration: 0.15)) { selectedID = option.id }
         } label: {
@@ -3950,11 +3972,11 @@ struct RouteCompareSheet: View {
             .padding(.vertical, compact ? 8 : 10)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isSelected ? DriveTheme.blue.opacity(0.22) : DriveTheme.cardRaised)
+                    .fill(isSelected ? tint.opacity(0.14) : DriveTheme.cardRaised)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(isSelected ? DriveTheme.blue : DriveTheme.stroke,
+                    .stroke(tint.opacity(isSelected ? 1.0 : 0.55),
                             lineWidth: isSelected ? 2 : 1)
             )
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -3964,11 +3986,12 @@ struct RouteCompareSheet: View {
         .accessibilityAddTraits(isSelected ? AccessibilityTraits.isSelected : AccessibilityTraits())
     }
 
-    /// 후보가 1개일 때 기존처럼 한 줄 요약.
+    /// 후보가 1개일 때 한 줄 요약. 이 경로의 고정 색 테두리와 연한 같은 색 배경을 입힌다.
     private func singleOptionRow(_ option: KakaoRecommendedRoutePlanner.RouteOption) -> some View {
-        HStack(spacing: 8) {
+        let tint = option.color
+        return HStack(spacing: 8) {
             RoundedRectangle(cornerRadius: 2)
-                .fill(DriveTheme.blue)
+                .fill(tint)
                 .frame(width: 22, height: 5)
             Text(option.label)
                 .font(.system(size: 14, weight: .bold))
@@ -3979,6 +4002,16 @@ struct RouteCompareSheet: View {
                 .font(.system(size: 13))
                 .foregroundStyle(DriveTheme.textSecondary)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(tint.opacity(0.14))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(tint, lineWidth: 2)
+        )
     }
 
     /// 카드 부제: 거리 · 예상 소요시간(예: "19.1km · 41분").
@@ -3996,8 +4029,8 @@ struct RouteCompareSheet: View {
     }
 }
 
-/// 선택한 경로(파란 실선)와 다른 후보(연보라 실선), 자동 경유지(주황)·최종 목적지(빨강) 핀을
-/// KNSDK 내장 지도(KNMapView)에 그린다. 카드를 탭해 선택이 바뀌면 선과 주황 핀만 즉시 다시 그린다.
+/// 선택한 경로(후보 고정 색의 두꺼운 실선)와 다른 후보(같은 고정 색의 얇은 반투명 실선), 자동 경유지(주황)·최종 목적지(빨강) 핀을
+/// KNSDK 내장 지도(KNMapView)에 그린다. 카드를 탭해 선택이 바뀌면 선 두께·z순서·주황 핀만 즉시 다시 그린다.
 struct RouteCompareMapView: UIViewRepresentable {
     /// 비교할 후보 경로들(선택된 것 포함).
     var candidates: [RouteCandidateOverlay]
@@ -4205,8 +4238,8 @@ struct RouteCompareMapView: UIViewRepresentable {
             fallbackLabel = nil
         }
 
-        /// 비선택 후보(연보라)·선택 경로(파란 실선)·자동 경유지 핀·최종 목적지 핀을 그리고
-        /// 화면을 두 경로 모두 포함하도록 맞춘다.
+        /// 비선택 후보(고정 색의 얇은 반투명 선)·선택 경로(고정 색의 두꺼운 선)·자동 경유지 핀·최종 목적지 핀을 그리고
+        /// 화면을 모든 경로를 포함하도록 맞춘다.
         func applyRouteIfNeeded() {
             #if canImport(KNSDK)
             guard let map = mapView, let sdk = KNSDK.sharedInstance() else { return }
@@ -4230,25 +4263,23 @@ struct RouteCompareMapView: UIViewRepresentable {
                 boundsPoints.append(contentsOf: points)
             }
 
-            // 비선택 후보: 첫 번째는 연보라(#BF5AF2, 투명도 0.80), 두 번째(3개 후보일 때)는 민트(#30D1C7)로
-            // 구분해 그린다.
+            // 비선택 후보: 후보별 고정 색(추천=파랑, 최단=연보라, 무료=민트)으로 얇게(3.0)·반투명(0.60) 먼저 그려 아래에 둔다.
+            // 선택이 바뀌어도 같은 후보는 같은 색으로 남는다(0.1.24).
             let unselected = parent.candidates.filter { $0.id != selectedID }
-            for (index, candidate) in unselected.enumerated() {
+            for candidate in unselected {
                 let points = pointsByID[candidate.id] ?? []
                 guard points.count > 1 else { continue }
                 let line = KNMapCreatePolyline()
                 for point in points {
                     KNMapPolylineAddPoint(line, point)
                 }
-                line.lineColor = index == 0
-                    ? UIColor(red: 0.749, green: 0.353, blue: 0.949, alpha: 0.80)
-                    : UIColor(red: 0.188, green: 0.820, blue: 0.780, alpha: 0.80)
-                line.lineWidth = index == 0 ? 4.5 : 4.0
-                line.priority = index == 0 ? 5 : 4
+                line.lineColor = KakaoRecommendedRoutePlanner.fixedUIColor(for: candidate.id).withAlphaComponent(0.60)
+                line.lineWidth = 3.0
+                line.priority = 5
                 KNMapAddPolyline(map, line)
             }
 
-            // 선택한 후보: 선명한 파란 실선·두꺼운 선·높은 zIndex.
+            // 선택한 후보: 그 후보의 고정 색 그대로, 두껍게(7.5)·불투명(1.0)·높은 zIndex로 맨 위에 그린다.
             if let selected {
                 let routePoints = pointsByID[selected.id] ?? []
                 if routePoints.count > 1 {
@@ -4256,8 +4287,8 @@ struct RouteCompareMapView: UIViewRepresentable {
                     for point in routePoints {
                         KNMapPolylineAddPoint(line, point)
                     }
-                    line.lineColor = .systemBlue
-                    line.lineWidth = 6
+                    line.lineColor = KakaoRecommendedRoutePlanner.fixedUIColor(for: selected.id)
+                    line.lineWidth = 7.5
                     line.priority = 10
                     KNMapAddPolyline(map, line)
                 }
