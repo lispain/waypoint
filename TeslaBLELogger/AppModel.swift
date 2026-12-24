@@ -1014,13 +1014,41 @@ final class AppModel: ObservableObject {
     }
 
     /// 최근 전송 목록용. 집/회사는 처음부터 넣지 않는다.
+    /// 0.1.26: 같은 목적지는 가장 최근 1개만 남기고 최대 20개까지 보여 준다.
     var recentSendRecords: [SendRecord] {
         if let cached = cachedRecentSendRecords { return cached }
-        let recent = sendRecordsDescending.filter { $0.kind == .place }
-        cachedRecentSendRecords = recent
-        return recent
+        let places = sendRecordsDescending.filter { $0.kind == .place }
+        var seen = Set<String>()
+        var result: [SendRecord] = []
+        for record in places {
+            let key = Self.sendRecordDedupeKey(record)
+            guard seen.insert(key).inserted else { continue }
+            result.append(record)
+            if result.count >= 20 { break }
+        }
+        cachedRecentSendRecords = result
+        return result
     }
 
+    /// 최근 전송 목록에서 같은 목적지를 판별하는 키(0.1.26).
+    /// 이름은 trim·공백 축약·소문자로 정규화하고, 주소는 trim한 도로명(없으면 지번)을 쓴다.
+    /// 주소가 비어 있으면 좌표를 소수 4자리(약 10m)로 반올림해 대신한다.
+    private static func sendRecordDedupeKey(_ record: SendRecord) -> String {
+        let name = record.placeName
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+            .lowercased()
+        let road = record.roadAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lot = record.lotAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = road.isEmpty ? lot : road
+        let place = address.isEmpty
+            ? String(format: "%.4f,%.4f", record.latitude, record.longitude)
+            : address
+        return "\(name)|\(place)"
+    }
+
+    /// 최근 전송 목록에서 지운다. 화면의 중복 제거는 표시용이라 내부 `sendRecords`는 그대로 두고
+    /// 해당 id만 지운다.
     func deleteSendRecord(id: UUID) {
         // 지울 기록이 없으면 재대입(@Published 전파)과 재저장을 모두 생략한다.
         guard sendRecords.contains(where: { $0.id == id }) else { return }
