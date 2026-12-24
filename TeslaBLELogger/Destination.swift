@@ -2481,8 +2481,9 @@ enum KakaoRecommendedRoutePlanner {
         var autoWaypointNote: String? = nil
         /// 경유지별로 실제 적용되는 자동 전환 거리(km). mergedWaypoints와 같은 순서다.
         var perStopSwitchKm: [Double] = []
-        /// 무료 도로(FREE) 검증 재경로에서 확인한 카카오 응답 유료 요금(원, summary.fare.toll).
-        /// 0이면 경유지를 넣은 일반 내비 경로에도 유료 도로가 없다는 뜻이다. 무료 도로가 아니면 nil(0.7.188).
+        /// 카카오 응답 유료 요금(원, summary.fare.toll). 팝업 예상 통행료 표시에 쓴다(0.1.27).
+        /// - 무료 도로(FREE): 검증 재경로에서 확인한 요금(0이면 유료 도로 없음).
+        /// - 추천·최단 시간: 검증 재경로 요금(응답에 없으면 초기 경로 요금). 응답에 없으면 nil.
         var tollFare: Int? = nil
     }
 
@@ -2612,8 +2613,11 @@ enum KakaoRecommendedRoutePlanner {
     private static let comparisonSampleCount: Int = 250
     /// 후보별 도착 시간 검증 시도 최대 횟수(팝업 지연 방어).
     private static let maxValidationAttempts: Int = 3
-    /// 무료 도로(FREE) 검증 시도 최대 횟수(0.7.188). 6→5→4→3처럼 한 곳씩 줄여 가며 최대 4회까지 시도한다.
-    private static let freeMaxValidationAttempts: Int = 4
+    /// 무료 도로(FREE) 검증 시도 최대 횟수(0.7.188 → 0.1.27 4→6). 한 곳씩 줄여 가며 시도하고,
+    /// 유료 요금이 남으면 유료 이탈 구간에 자동 경유지를 1곳씩 보강해 다시 확인한다(최대 6회).
+    private static let freeMaxValidationAttempts: Int = 6
+    /// 무료 도로(FREE) 유료 이탈 보강 핀과 기존 핀 사이 최소 간격(m, 0.1.27).
+    private static let tollDetourMinSpacingM: Double = 2_000
     /// 무료 도로(FREE) 빈 구간 보강 기준(m). 출발지·자동 경유지·목적지 사이가 이만큼 비면 가운데를 채운다(0.7.188).
     private static let freeGapFillM: Double = 35_000
     /// 길찾기 요청 1회의 타임아웃(초). 운전 중 LTE가 잠깐 느려져도 끊기지 않게 10초 → 15초로 늘렸다.
@@ -2980,124 +2984,142 @@ enum KakaoRecommendedRoutePlanner {
         }
 
         var attempts = 0
-        // 무료 도로(FREE)는 한 곳씩 줄여 가며 최대 4회(예: 6→5→4→3)까지 검증한다. 그 외 후보는 기존 3회 캡.
+        // 무료 도로(FREE)는 한 곳씩 줄여 가며, 유료 요금이 남으면 유료 이탈 구간에 핀을 1곳씩 보강해
+        // 최대 6회까지 검증한다(0.1.27). 그 외 후보는 기존 3회 캡.
         let attemptCap = priority == "FREE" ? freeMaxValidationAttempts : maxValidationAttempts
         var failureNotes: [String] = []
         // 무료 도로(FREE) 검증에서 시간 예산은 통과했지만 유료 요금이 남은 후보 중 가장 작은 요금(0원이 없을 때 채택).
         var tollFallback: (option: RouteOption, toll: Int, diagnostic: String)? = nil
-        for chosen in candidateSets {
-            guard attempts < attemptCap else { break }
-            attempts += 1
-            // 자동 경유지를 끼운 전체 순서로 다시 길찾기를 받아 시간 증가·유료 요금을 검증한다.
-            // 무료 도로(FREE)는 일부러 avoid 없이(유료 허용, RECOMMEND) 재탐색해 테슬라 같은 일반 내비에
-            // 이 경유지들을 넣었을 때 실제로 무료 길로 가는지 확인한다(0.7.188).
-            let merged = mergedPlaces(manual: manualWaypoints, auto: chosen, base: base)
-            let check = await fetch(originLat: originLat, originLon: originLon,
-                                    waypoints: merged.places, final: final.place,
-                                    apiKey: apiKey, priority: apiPriority(for: priority),
-                                    avoid: nil)
-            guard let checkRoute = check.route else {
-                failureNotes.append("\(chosen.count)곳 재경로 실패(\(check.reason ?? "응답 없음"))")
-                // 네트워크가 끊긴 채 남은 검증을 반복하면 기다리기만 하므로 바로 팝업으로 넘어간다.
-                if check.network { break }
-                continue
-            }
-            guard checkRoute.durationSec <= base.durationSec + timeBudget else {
-                let over = checkRoute.durationSec - base.durationSec
-                failureNotes.append("\(chosen.count)곳 시간 예산 초과(+\(Int(over.rounded()))초 > \(Int(timeBudget))초)")
-                continue
-            }
-
-            // 자동 경유지는 수동 경유지와 합쳐 전체 상한(무료 도로 6개, 그 외 5개)을 넘지 않도록 남은 자리만큼만 넣는다.
-            // 수동 경유지가 4개면 추천·최단 후보의 자동 경유지는 최대 1개만 들어간다.
-            var rawInsertions: [(index: Int, order: Int, stop: StopDraft, switchKm: Double, highway: Bool)] = []
-            for (offset, item) in merged.insertions.enumerated() {
-                var stop = StopDraft(place: DestinationPlace(
-                    name: "추천경로 경유지 \(offset + 1)",
-                    roadAddress: item.road, lotAddress: "",
-                    latitude: item.lat, longitude: item.lon))
-                stop.isAutoRouteWaypoint = true
-                stop.setBusiness(false)
-                let candidate: AutoWaypointCandidate = offset < chosen.count ? chosen[offset] : chosen[chosen.count - 1]
-                rawInsertions.append((index: item.index, order: offset, stop: stop,
-                                      switchKm: candidate.switchKm, highway: candidate.highway))
-            }
-            let sortedInsertions = rawInsertions.sorted { lhs, rhs in
-                lhs.index != rhs.index ? lhs.index < rhs.index : lhs.order < rhs.order
-            }
-            let insertions = Array(sortedInsertions.prefix(slots))
-            var mergedWaypoints = manualWaypoints
-            // 뒤쪽 삽입부터 넣어야 앞쪽 인덱스가 밀리지 않는다.
-            // 같은 삽입 위치에 여러 곳이면 늦은 순서(order 큰 쪽)부터 넣어야 경로 순서가 뒤집히지 않는다(0.7.178).
-            for item in insertions.sorted(by: { lhs, rhs in
-                lhs.index != rhs.index ? lhs.index > rhs.index : lhs.order > rhs.order
-            }) {
-                mergedWaypoints.insert(item.stop, at: min(item.index, mergedWaypoints.count))
-            }
-            mergedWaypoints = Array(mergedWaypoints.prefix(totalCap))
-            let autoWaypoints = mergedWaypoints.filter { $0.isAutoRouteWaypoint == true }
-            guard !autoWaypoints.isEmpty else {
-                failureNotes.append("\(chosen.count)곳 경유지 삽입 실패")
-                continue
-            }
-
-            // 경유지별로 실제 적용되는 전환 거리를 따로 잡는다(혼합 도로 방어).
-            var switchKmByID: [UUID: Double] = [:]
-            var highwayByID: [UUID: Bool] = [:]
-            for item in insertions {
-                switchKmByID[item.stop.id] = item.switchKm
-                highwayByID[item.stop.id] = item.highway
-            }
-            // 수동 경유지는 사용자가 정한 일반 자동 전환 거리를 쓴다.
-            let perStopSwitchKm = mergedWaypoints.map { stop -> Double in
-                if let km = switchKmByID[stop.id] { return km }
-                return autoSwitchKm
-            }
-            let autoKms = autoWaypoints.map { switchKmByID[$0.id] ?? autoSwitchKm }
-            let autoHighways = autoWaypoints.map { highwayByID[$0.id] ?? isHighwayRoad($0.place.roadAddress) }
-            let hint = switchHint(kms: autoKms, highways: autoHighways)
-            let builtOption = RouteOption(
-                id: priority,
-                label: candidateLabel(for: priority),
-                distanceMeters: checkRoute.distanceM,
-                durationSeconds: checkRoute.durationSec,
-                polyline: checkRoute.points.map {
-                    CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)
-                },
-                autoWaypoints: autoWaypoints,
-                mergedWaypoints: mergedWaypoints,
-                switchKm: perStopSwitchKm.first ?? autoSwitchKm,
-                usesHighwayWaypoint: autoHighways.contains(true),
-                autoSwitchHint: hint,
-                perStopSwitchKm: perStopSwitchKm,
-                tollFare: priority == "FREE" ? (checkRoute.tollFare ?? 0) : nil)
-            let km = String(format: "%.1fkm", checkRoute.distanceM / 1000)
-            let minutes = Int((checkRoute.durationSec / 60).rounded())
-            if priority == "FREE" {
-                let checkToll = checkRoute.tollFare ?? 0
-                if checkToll == 0 {
-                    // 유료 0원 확인: 바로 채택하고 남은 검증 호출을 아낀다.
-                    return OptionOutcome(
-                        option: builtOption,
-                        diagnostic: "\(priority) 자동 경유지 \(autoWaypoints.count)곳(\(km) · \(minutes)분 · \(hint) · 유료 0원)")
+        var tollPinAdds = 0
+        var stopValidation = false
+        for originalChosen in candidateSets {
+            guard attempts < attemptCap, !stopValidation else { break }
+            var chosen = originalChosen
+            validation: while true {
+                guard attempts < attemptCap else { break }
+                attempts += 1
+                // 자동 경유지를 끼운 전체 순서로 다시 길찾기를 받아 시간 증가·유료 요금을 검증한다.
+                // 무료 도로(FREE)는 일부러 avoid 없이(유료 허용, RECOMMEND) 재탐색해 테슬라 같은 일반 내비에
+                // 이 경유지들을 넣었을 때 실제로 무료 길로 가는지 확인한다(0.7.188).
+                let merged = mergedPlaces(manual: manualWaypoints, auto: chosen, base: base)
+                let check = await fetch(originLat: originLat, originLon: originLon,
+                                        waypoints: merged.places, final: final.place,
+                                        apiKey: apiKey, priority: apiPriority(for: priority),
+                                        avoid: nil)
+                guard let checkRoute = check.route else {
+                    failureNotes.append("\(chosen.count)곳 재경로 실패(\(check.reason ?? "응답 없음"))")
+                    // 네트워크가 끊긴 채 남은 검증을 반복하면 기다리기만 하므로 바로 팝업으로 넘어간다.
+                    if check.network { stopValidation = true }
+                    break validation
                 }
-                // 유료 요금이 남으면 다음 세트를 계속 검증하고, 가장 작은 요금의 후보를 남겨 둔다.
-                let tollNote = "\(priority) 자동 경유지 \(autoWaypoints.count)곳(\(km) · \(minutes)분 · \(hint))"
-                    + " · 유료 구간 일부 포함(약 \(checkToll)원)"
-                if tollFallback == nil || checkToll < tollFallback!.toll {
-                    tollFallback = (option: builtOption, toll: checkToll, diagnostic: tollNote)
+                guard checkRoute.durationSec <= base.durationSec + timeBudget else {
+                    let over = checkRoute.durationSec - base.durationSec
+                    failureNotes.append("\(chosen.count)곳 시간 예산 초과(+\(Int(over.rounded()))초 > \(Int(timeBudget))초)")
+                    break validation
                 }
-                failureNotes.append("\(chosen.count)곳 유료 \(checkToll)원")
-                continue
+
+                // 자동 경유지는 수동 경유지와 합쳐 전체 상한(무료 도로 6개, 그 외 5개)을 넘지 않도록 남은 자리만큼만 넣는다.
+                // 수동 경유지가 4개면 추천·최단 후보의 자동 경유지는 최대 1개만 들어간다.
+                var rawInsertions: [(index: Int, order: Int, stop: StopDraft, switchKm: Double, highway: Bool)] = []
+                for (offset, item) in merged.insertions.enumerated() {
+                    var stop = StopDraft(place: DestinationPlace(
+                        name: "추천경로 경유지 \(offset + 1)",
+                        roadAddress: item.road, lotAddress: "",
+                        latitude: item.lat, longitude: item.lon))
+                    stop.isAutoRouteWaypoint = true
+                    stop.setBusiness(false)
+                    let candidate: AutoWaypointCandidate = offset < chosen.count ? chosen[offset] : chosen[chosen.count - 1]
+                    rawInsertions.append((index: item.index, order: offset, stop: stop,
+                                          switchKm: candidate.switchKm, highway: candidate.highway))
+                }
+                let sortedInsertions = rawInsertions.sorted { lhs, rhs in
+                    lhs.index != rhs.index ? lhs.index < rhs.index : lhs.order < rhs.order
+                }
+                let insertions = Array(sortedInsertions.prefix(slots))
+                var mergedWaypoints = manualWaypoints
+                // 뒤쪽 삽입부터 넣어야 앞쪽 인덱스가 밀리지 않는다.
+                // 같은 삽입 위치에 여러 곳이면 늦은 순서(order 큰 쪽)부터 넣어야 경로 순서가 뒤집히지 않는다(0.7.178).
+                for item in insertions.sorted(by: { lhs, rhs in
+                    lhs.index != rhs.index ? lhs.index > rhs.index : lhs.order > rhs.order
+                }) {
+                    mergedWaypoints.insert(item.stop, at: min(item.index, mergedWaypoints.count))
+                }
+                mergedWaypoints = Array(mergedWaypoints.prefix(totalCap))
+                let autoWaypoints = mergedWaypoints.filter { $0.isAutoRouteWaypoint == true }
+                guard !autoWaypoints.isEmpty else {
+                    failureNotes.append("\(chosen.count)곳 경유지 삽입 실패")
+                    break validation
+                }
+
+                // 경유지별로 실제 적용되는 전환 거리를 따로 잡는다(혼합 도로 방어).
+                var switchKmByID: [UUID: Double] = [:]
+                var highwayByID: [UUID: Bool] = [:]
+                for item in insertions {
+                    switchKmByID[item.stop.id] = item.switchKm
+                    highwayByID[item.stop.id] = item.highway
+                }
+                // 수동 경유지는 사용자가 정한 일반 자동 전환 거리를 쓴다.
+                let perStopSwitchKm = mergedWaypoints.map { stop -> Double in
+                    if let km = switchKmByID[stop.id] { return km }
+                    return autoSwitchKm
+                }
+                let autoKms = autoWaypoints.map { switchKmByID[$0.id] ?? autoSwitchKm }
+                let autoHighways = autoWaypoints.map { highwayByID[$0.id] ?? isHighwayRoad($0.place.roadAddress) }
+                let hint = switchHint(kms: autoKms, highways: autoHighways)
+                let builtOption = RouteOption(
+                    id: priority,
+                    label: candidateLabel(for: priority),
+                    distanceMeters: checkRoute.distanceM,
+                    durationSeconds: checkRoute.durationSec,
+                    polyline: checkRoute.points.map {
+                        CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)
+                    },
+                    autoWaypoints: autoWaypoints,
+                    mergedWaypoints: mergedWaypoints,
+                    switchKm: perStopSwitchKm.first ?? autoSwitchKm,
+                    usesHighwayWaypoint: autoHighways.contains(true),
+                    autoSwitchHint: hint,
+                    perStopSwitchKm: perStopSwitchKm,
+                    tollFare: priority == "FREE" ? (checkRoute.tollFare ?? 0) : (checkRoute.tollFare ?? base.tollFare))
+                let km = String(format: "%.1fkm", checkRoute.distanceM / 1000)
+                let minutes = Int((checkRoute.durationSec / 60).rounded())
+                if priority == "FREE" {
+                    let checkToll = checkRoute.tollFare ?? 0
+                    if checkToll == 0 {
+                        // 유료 0원 확인: 바로 채택하고 남은 검증 호출을 아낀다.
+                        return OptionOutcome(
+                            option: builtOption,
+                            diagnostic: "\(priority) 자동 경유지 \(autoWaypoints.count)곳(\(km) · \(minutes)분 · \(hint) · 유료 0원)")
+                    }
+                    // 유료 요금이 남으면 가장 작은 요금의 후보를 남겨 두고, 자리(capAuto)가 있으면
+                    // 유료 도로로 빠진 구간(이탈 거리 최대 지점)에 자동 경유지 1곳을 보강해 다시 확인한다(0.1.27).
+                    let tollNote = "\(priority) 자동 경유지 \(autoWaypoints.count)곳(\(km) · \(minutes)분 · \(hint))"
+                        + " · 유료 구간 일부 포함(약 \(checkToll)원)"
+                    if tollFallback == nil || checkToll < tollFallback!.toll {
+                        tollFallback = (option: builtOption, toll: checkToll, diagnostic: tollNote)
+                    }
+                    failureNotes.append("\(chosen.count)곳 유료 \(checkToll)원")
+                    if chosen.count < capAuto,
+                       let extra = tollDetourCandidate(base: base, checkRoute: checkRoute,
+                                                       existing: chosen, context: context) {
+                        chosen.append(extra)
+                        chosen.sort { $0.alongM < $1.alongM }
+                        tollPinAdds += 1
+                        failureNotes.append("유료 이탈 지점 핀 보강 → \(chosen.count)곳")
+                        continue validation
+                    }
+                    break validation
+                }
+                return OptionOutcome(
+                    option: builtOption,
+                    diagnostic: "\(priority) 자동 경유지 \(autoWaypoints.count)곳(\(km) · \(minutes)분 · \(hint))")
             }
-            return OptionOutcome(
-                option: builtOption,
-                diagnostic: "\(priority) 자동 경유지 \(autoWaypoints.count)곳(\(km) · \(minutes)분 · \(hint))")
         }
 
         // 무료 도로(FREE): 시도 캡 안에 유료 0원 후보가 없었으면 가장 적은 유료 요금 후보를 채택하고 솔직히 남긴다.
         if let fallback = tollFallback {
-            return OptionOutcome(option: fallback.option, diagnostic: fallback.diagnostic)
+            let pinNote = tollPinAdds > 0 ? " · 유료 이탈 핀 보강 \(tollPinAdds)곳" : ""
+            return OptionOutcome(option: fallback.option, diagnostic: fallback.diagnostic + pinNote)
         }
 
         // 초기 경로는 정상 수신(10km 이상)했는데 자동 경유지 검증만 모두 실패한 경우.
@@ -3129,7 +3151,7 @@ enum KakaoRecommendedRoutePlanner {
             usesHighwayWaypoint: false,
             autoSwitchHint: "",
             autoWaypointNote: note,
-            tollFare: priority == "FREE" ? base.tollFare : nil)
+            tollFare: priority == "FREE" ? (base.tollFare ?? 0) : base.tollFare)
     }
 
     /// 수동 경유지 구간 경계를 기준으로 자동 경유지가 들어갈 삽입 위치를 정한다.
@@ -3246,6 +3268,41 @@ enum KakaoRecommendedRoutePlanner {
             result.sort { $0.alongM < $1.alongM }
         }
         return result
+    }
+
+    /// 무료 도로(FREE) 유료 이탈 보강(0.1.27).
+    /// 유료 허용 재검색 경로(checkRoute)가 원본 무료 경로(base)에서 가장 멀리 벗어난 지점의 base 위 위치
+    /// 근처에서, 기존 자동 경유지와 2km 이상 떨어진 새 자동 경유지 후보 1곳을 고른다.
+    /// 안전 지점을 찾지 못하면 nil.
+    private static func tollDetourCandidate(base: RouteData, checkRoute: RouteData,
+                                            existing: [AutoWaypointCandidate],
+                                            context: SwitchContext) -> AutoWaypointCandidate? {
+        guard let peakAlong = mostDeviatedBaseAlongM(base: base, checkRoute: checkRoute) else { return nil }
+        // 이탈 거리가 가장 큰 지점 → 양옆 2.5km 순서로 안전 지점을 찾는다.
+        for target in [peakAlong, peakAlong - 2_500, peakAlong + 2_500] {
+            guard let pick = pickCandidate(in: base, targetM: target,
+                                           excluding: existing.map(\.alongM),
+                                           excludingM: tollDetourMinSpacingM) else { continue }
+            let road = pick.road
+            let highway = isHighwayRoad(road)
+            let desired = appliedDesiredKm(highway: highway, context: context)
+            return AutoWaypointCandidate(
+                alongM: pick.alongM, lat: pick.lat, lon: pick.lon, road: road,
+                desiredSwitchKm: desired,
+                switchKm: safeSwitchKm(alongM: pick.alongM, desiredKm: desired, highway: highway),
+                highway: highway)
+        }
+        return nil
+    }
+
+    /// 원본 무료 경로(base) 정점 중 유료 허용 재검색 경로(checkRoute)에서 가장 멀리 떨어진 정점의 alongM.
+    /// (두 경로가 가장 크게 갈라진 곳 = 유료 도로로 빠진 구간. 400m 미만 차이는 이탈로 보지 않는다.)
+    private static func mostDeviatedBaseAlongM(base: RouteData, checkRoute: RouteData) -> Double? {
+        let distances = distancesToRoute(from: base.points, to: [checkRoute])
+        guard distances.count == base.points.count,
+              let maxIndex = distances.indices.max(by: { distances[$0] < distances[$1] }),
+              distances[maxIndex] >= divergentPointMinDistM else { return nil }
+        return base.points[maxIndex].alongM
     }
 
     // MARK: 갈라진 구간 탐색·경유지 선정 (실차 부작용 6가지 방어)
@@ -3974,6 +4031,13 @@ struct RouteCompareSheet: View {
                 } else {
                     singleOptionRow(selectedOption)
                 }
+                // 선택한 후보의 예상 통행료 한 줄(0.1.27). 추천·최단은 실제 통행료, 무료 도로는 유료가 남으면 이유를 함께 알린다.
+                if let tollNotice = tollNoticeText(selectedOption) {
+                    Text(tollNotice)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(tollNoticeColor(selectedOption))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let notice = pending.identicalNotice {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.circle.fill")
@@ -3992,13 +4056,6 @@ struct RouteCompareSheet: View {
                     Text(orangePinText(selectedOption))
                         .font(.system(size: 13))
                         .foregroundStyle(DriveTheme.textSecondary)
-                }
-                // 무료 도로(FREE) 검증에서 유료 요금이 남은 경우에만 한 줄로 알린다(0.7.188).
-                if selectedOption.isFreeRoad, let toll = selectedOption.tollFare, toll > 0 {
-                    Text("유료 구간 일부 포함(약 \(toll)원)")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(DriveTheme.orange)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Text("경유지 지정이 잘못됐을 수 있으니 지도에서 경로를 확인한 뒤 전송해 주세요.")
                     .font(.system(size: 12))
@@ -4061,6 +4118,38 @@ struct RouteCompareSheet: View {
             guard sendNoticeSeq == seq else { return }
             withAnimation(.easeInOut(duration: 0.2)) { sendNotice = nil }
         }
+    }
+
+    /// 선택한 후보의 예상 통행료 한 줄(0.1.27).
+    /// - 무료 도로(FREE): 유료가 남으면 "유료 구간 포함(약 O,OOO원) · 무료만으로는 어려워요", 0원이면 무료 안내.
+    /// - 추천·최단 시간: 요금이 있으면 "예상 통행료 약 O,OOO원", 0원이면 "예상 통행료 무료 (0원)", 없으면 nil.
+    private func tollNoticeText(_ option: KakaoRecommendedRoutePlanner.RouteOption) -> String? {
+        guard let toll = option.tollFare else { return nil }
+        if option.isFreeRoad {
+            return toll > 0
+                ? "유료 구간 포함(약 \(Self.commaWon(toll))원) · 무료만으로는 어려워요"
+                : "예상 통행료 무료 (0원)"
+        }
+        return toll > 0 ? "예상 통행료 약 \(Self.commaWon(toll))원" : "예상 통행료 무료 (0원)"
+    }
+
+    /// 통행료가 남으면 주황, 무료면 초록.
+    private func tollNoticeColor(_ option: KakaoRecommendedRoutePlanner.RouteOption) -> Color {
+        (option.tollFare ?? 0) > 0 ? DriveTheme.orange : DriveTheme.green
+    }
+
+    /// 금액 천 단위 콤마 표시(예: 2800 → "2,800").
+    private static let commaWonFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.groupingSeparator = ","
+        formatter.usesGroupingSeparator = true
+        return formatter
+    }()
+
+    private static func commaWon(_ value: Int) -> String {
+        commaWonFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
     /// 전송 버튼 바로 위에 보여 주는 주의 문구(0.1.21 무료 도로 전용 → 0.1.24 모든 경로, FSD 문구 반영).
