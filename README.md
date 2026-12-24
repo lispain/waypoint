@@ -24,7 +24,7 @@
 
 ## 빠른 시작
 
-1. **설치** — GitHub **Actions → Build unsigned IPA → Run workflow** 실행(또는 main 푸시) 후 Artifacts의 `TeslaBLELogger-unsigned-ipa`를 받아 압축을 풉니다. 나온 `TeslaBLELogger-unsigned.ipa`를 SideStore·AltStore 같은 사이드로드 도구로 설치합니다. (iOS 16.2+, 업데이트는 덮어쓰기)
+1. **설치** — GitHub **Actions → Build unsigned IPA → Run workflow** 실행(또는 main 푸시) 후 Artifacts의 `Waypoint-unsigned-ipa`를 받아 압축을 풉니다. 나온 `Waypoint-unsigned.ipa`를 SideStore·AltStore 같은 사이드로드 도구로 설치합니다. (iOS 16.2+, 업데이트는 덮어쓰기)
 2. **카카오 REST API 키** — [카카오 디벨로퍼스](https://developers.kakao.com/console/app) → 내 애플리케이션 → 애플리케이션 추가 → **앱 키 → REST API 키** 복사 → 앱 **설정 → 카카오 API 키 → REST API 키**에 붙여넣기. (장소·주소 검색, 추천경로에 사용)
    - **네이티브 앱 키**(선택): 같은 카카오 앱에 iOS 플랫폼 **번들 ID**(`project.yml`의 `PRODUCT_BUNDLE_IDENTIFIER` 확인) 등록 → **제품 설정 → 카카오내비** 켜기 → **앱 키 → 네이티브 앱 키** 입력. 추천경로 팝업의 카카오 지도에 쓰이며, 없으면 지도 자리에 안내만 표시됩니다.
 3. **차량 페어링** — 앱 **설정 → 차량 연결**에서 VIN 입력 → 차량 근처에서 **차량에 키 등록 요청** → 차량 화면 안내대로 카드키를 센터콘솔에 대고 승인.
