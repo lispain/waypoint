@@ -3916,7 +3916,7 @@ struct RouteCompareSheet: View {
 
     /// 전송 버튼 바로 위에 보여 주는 주의 문구(0.1.21 무료 도로 전용 → 0.1.24 모든 경로, FSD 문구 반영).
     /// 무료 도로(FREE)는 유료 도로로, 그 밖의 경로는 다른 길로 FSD가 휙 갈 수 있다는 문구다.
-    private static let freeRoadWarning = "⚠️ 경유지 일부만으로 지정한 경로라 FSD가 자기 가고 싶은 유료 도로로 휙 갈 수 있어요. 주행 중 항상 주의를 기울여 주세요. 😅"
+    private static let freeRoadWarning = "⚠️ 경유지 일부만으로 지정한 경로라 FSD가 자기 가고 싶은 유료 도로로 휙 갈 수 있어요. 😅\n주행 중 항상 주의를 기울여 주세요."
     private static let otherRouteWarning = "⚠️ 경유지 일부만으로 지정한 경로라 FSD가 자기 가고 싶은 길로 휙 갈 수 있어요. 😅"
 
     /// 주황/노란색 작은 글씨 1~2줄 + 연한 주황 둥근 배경. 폭이 좁으면 자동으로 줄바꿈한다.
