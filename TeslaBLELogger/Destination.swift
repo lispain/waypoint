@@ -2427,7 +2427,7 @@ struct CommuteRouteSheet: View {
 
 /// 카카오내비 경로 후보(RECOMMEND 추천·큰길 우선, TIME 최단 시간, FREE 무료 도로)를 받아 중간 지점을
 /// 경유지로 자동 등록한다(거리별 10km+ 1곳 · 30km+ 2곳 · 70km+ 3곳 · 120km+ 4곳, 무료 도로는 전체 최대 6곳까지
-/// 갈라진 구간에 배치하고 35km 이상 빈 구간은 가운데를 보강한다).
+/// 갈라진 구간에 배치하고 15km 이상 빈 구간은 가운데를 보강한다).
 /// 무료 도로(FREE)는 경유지를 넣은 경로를 avoid 없이(유료 허용) 다시 탐색해 실제 유료 요금(toll)이 0원인지 검증한다(0.7.188).
 /// 후보들을 함께 만들어 지도 팝업에서 비교·선택하게 한다.
 /// 차가 최종 목적지만 보고 원치 않는 경로로 가는 것을 막으려는 선택 옵션이다.
@@ -2593,6 +2593,9 @@ enum KakaoRecommendedRoutePlanner {
     private static let divergentMinDistM: Double = 500
     /// 갈라진 구간에서 고른 자동 경유지 사이 최소 간격(m).
     private static let divergentSpacingM: Double = 3_000
+    /// 이 길이(m) 이상으로 길게 이어지는 갈라진 구간은 최대 이격 지점 1곳만 찍지 않고
+    /// 앞쪽에 안전 핀 1곳을 더 꽂는다(0.8.1). 예: 무료 도로 28.6km가 한 덩어리로 갈라진 경우.
+    private static let longDivergentSegmentM: Double = 12_000
     /// 갈라진 구간 후보가 부족할 때 안내 지점 여백을 완화한 거리(m). 0m까지 풀지 않는다.
     private static let relaxedGuideAvoidM: Double = 300
     /// 갈라진 구간 정점 판정: 다른 경로선과의 최소 직선거리가 이 거리(m) 이상이면 갈라진 구간으로 본다.
@@ -2618,8 +2621,8 @@ enum KakaoRecommendedRoutePlanner {
     private static let freeMaxValidationAttempts: Int = 6
     /// 무료 도로(FREE) 유료 이탈 보강 핀과 기존 핀 사이 최소 간격(m, 0.1.27).
     private static let tollDetourMinSpacingM: Double = 2_000
-    /// 무료 도로(FREE) 빈 구간 보강 기준(m). 출발지·자동 경유지·목적지 사이가 이만큼 비면 가운데를 채운다(0.7.188).
-    private static let freeGapFillM: Double = 35_000
+    /// 무료 도로(FREE) 빈 구간 보강 기준(m). 출발지·자동 경유지·목적지 사이가 이만큼 비면 가운데를 채운다(0.7.188, 0.8.1 35km → 15km).
+    private static let freeGapFillM: Double = 15_000
     /// 길찾기 요청 1회의 타임아웃(초). 운전 중 LTE가 잠깐 느려져도 끊기지 않게 10초 → 15초로 늘렸다.
     private static let routeFetchTimeoutSec: TimeInterval = 15
     /// 두 후보가 "완벽히 동일한 경로"로 볼 최대 이격 거리(m)·거리 차(m)·시간 차(초).
@@ -2868,7 +2871,7 @@ enum KakaoRecommendedRoutePlanner {
                              identicalNotice: grouped.notice))
     }
 
-    /// 후보 경로 1개에서 자동 경유지(거리별 1~4곳, 무료 도로는 최대 6곳 + 35km 이상 빈 구간 보강)를 뽑고,
+    /// 후보 경로 1개에서 자동 경유지(거리별 1~4곳, 무료 도로는 최대 6곳 + 15km 이상 빈 구간 보강)를 뽑고,
     /// 자동 경유지를 끼운 경로를 다시 받아 도착 시간 증가(무료 도로는 유료 요금 0원까지)를 검증한다.
     /// 성공하면 RouteOption을 돌려준다.
     /// - `others`가 있으면(다른 후보와 1km 이상 갈라졌을 때) 다른 경로선(들)과 400m 이상 떨어진
@@ -2961,7 +2964,7 @@ enum KakaoRecommendedRoutePlanner {
             }
             candidateNote = "위치 비율 후보 \(candidateSets.count)세트"
         }
-        // 무료 도로(FREE) 빈 구간 보강(0.7.188): 출발지 → 자동 경유지 → 목적지 사이가 35km 이상 비면
+        // 무료 도로(FREE) 빈 구간 보강(0.7.188 · 0.8.1 35km → 15km): 출발지 → 자동 경유지 → 목적지 사이가 15km 이상 비면
         // 첫 후보 세트(가장 많은 지점 조합)의 빈 구간 가운데(필요 시 등분)를 pickCandidate로 채워
         // capAuto(최대 6곳)까지 늘린다. 120km 이상 경로라도 6곳을 넘지 않는다. 줄여 가는 재시도 세트는 그대로 둔다.
         if priority == "FREE", !candidateSets.isEmpty {
@@ -3219,7 +3222,7 @@ enum KakaoRecommendedRoutePlanner {
     }
 
     /// 무료 도로(FREE) 빈 구간 보강(0.7.188).
-    /// 출발지(0) → 자동 경유지들 → 목적지 사이 구간 중 freeGapFillM(35km) 이상 비는 가장 긴 구간을 찾아
+    /// 출발지(0) → 자동 경유지들 → 목적지 사이 구간 중 freeGapFillM(15km) 이상 비는 가장 긴 구간을 찾아
     /// 가운데(안전 지점이 없으면 1/3·2/3 등분)를 pickCandidate로 골라 capAuto(최대 6곳)까지 채운다.
     /// 120km 이상 경로라도 capAuto(6곳)를 넘지 않는다.
     private static func fillFreeGaps(in base: RouteData, existing: [AutoWaypointCandidate],
@@ -3451,6 +3454,8 @@ enum KakaoRecommendedRoutePlanner {
 
     /// 갈라진 구간에서 자동 경유지 후보 세트(시도 순서)를 만든다.
     /// - 연속 갈라진 구간마다 가장 좋은 후보 1개씩 고르고, 서로 3km 이상 떨어진 것만 남긴다.
+    /// - 12km 이상 길게 이어지는 갈라진 구간은 앞쪽(구간 시작~기존 핀 또는 구간 40% 부근)에 안전 핀 1곳을
+    ///   더 꽂는다(0.8.1, 갈라진 구간당 1곳 · capAuto 상한 유지).
     /// - 핀 수 = max(거리별 기본 개수, 갈라진 구간 후보 수), 상한은 무료 도로(FREE) min(6, 남은 경유지 자리) ·
     ///   그 외 후보 min(4, 남은 경유지 자리).
     /// - 가장 크게 갈라진 구간들 조합 → 상위 절반(최소 2곳) → 상위 1곳, 중복을 뺀 최대 3세트로 축소 검증한다.
@@ -3499,6 +3504,25 @@ enum KakaoRecommendedRoutePlanner {
         }
         guard !selected.isEmpty else { return [] }
 
+        // 긴 이탈 구간 앞쪽 보강(0.8.1): 12km 이상 한 덩어리로 갈라진 구간은 최대 이격 지점 1곳만으로는
+        // 앞쪽이 비므로(예: 무료 도로 28.6km에서 초반 핀 없이 1곳만 찍힘), 기존 핀 앞쪽에 안전 핀 1곳을
+        // 더 꽂는다. 갈라진 구간당 1곳, 전체는 capAuto(무료 6곳 · 그 외 4곳)를 넘지 않는다.
+        if selected.count < capAuto {
+            var extra: [AutoWaypointCandidate] = []
+            let longSegments = segments
+                .filter { segmentLengthM($0, in: base) >= longDivergentSegmentM }
+                .sorted { segmentLengthM($0, in: base) > segmentLengthM($1, in: base) }
+            for segment in longSegments where selected.count + extra.count < capAuto {
+                if let front = frontPinOfLongSegment(in: base, segment: segment,
+                                                     distances: distances,
+                                                     existing: selected + extra,
+                                                     context: context) {
+                    extra.append(front)
+                }
+            }
+            selected.append(contentsOf: extra)
+        }
+
         // 거리별 기본 개수(10km+ 1곳 · 30km+ 2곳 · 70km+ 3곳 · 120km+ 4곳)와 갈라진 구간 후보 수 중 큰 쪽만큼 핀을 꽂는다.
         // 상한 capAuto는 무료 도로(FREE) min(6, 남은 경유지 자리) · 그 외 min(4, 남은 경유지 자리) — 수동 경유지 자리를 보존한다.
         let desiredPins = min(capAuto, max(wanted, selected.count))
@@ -3526,6 +3550,48 @@ enum KakaoRecommendedRoutePlanner {
             sets.append(subset)
         }
         return sets
+    }
+
+    /// 긴 갈라진 구간(12km 이상) 앞쪽에 안전 핀 1곳을 고른다(0.8.1).
+    /// 구간 시작 ~ (기존 핀 또는 구간 40% 지점) 창 안에서 갈라진 구간 선택과 같은 규칙으로 고른다.
+    /// - 출발·도착 1.5km 회피(divergentEndAvoidM), 안내 지점 여백 800m → 300m 완화,
+    ///   기존 핀과 3km 이상 간격(divergentSpacingM)을 그대로 지킨다.
+    /// - 앞쪽 창이 3km보다 좁거나 안전 지점이 없으면 nil(핀을 억지로 넣지 않는다).
+    private static func frontPinOfLongSegment(in base: RouteData,
+                                              segment: DivergentSegment,
+                                              distances: [Double],
+                                              existing: [AutoWaypointCandidate],
+                                              context: SwitchContext) -> AutoWaypointCandidate? {
+        let segStart = base.points[segment.startIndex].alongM
+        let segEnd = base.points[segment.endIndex].alongM
+        let segLen = segEnd - segStart
+        guard segLen >= longDivergentSegmentM else { return nil }
+        let inSegment = existing.filter { $0.alongM >= segStart && $0.alongM <= segEnd }
+        let boundary = inSegment.map(\.alongM).min() ?? segEnd
+        let frontEnd = min(boundary, segStart + segLen * 0.4)
+        guard frontEnd - segStart >= divergentSpacingM else { return nil }
+        var frontEndIndex = segment.startIndex
+        for index in segment.startIndex...segment.endIndex where base.points[index].alongM <= frontEnd {
+            frontEndIndex = index
+        }
+        guard frontEndIndex > segment.startIndex else { return nil }
+        let frontSegment = DivergentSegment(startIndex: segment.startIndex, endIndex: frontEndIndex)
+        let excluding = existing.map(\.alongM)
+        for margin in [guideAvoidM, relaxedGuideAvoidM] {
+            if let lead = bestCandidatePerSegment(in: base, segments: [frontSegment],
+                                                  distances: distances,
+                                                  guideMarginM: margin, requireLead: true,
+                                                  excluding: excluding, context: context).first {
+                return lead
+            }
+            if let relaxed = bestCandidatePerSegment(in: base, segments: [frontSegment],
+                                                     distances: distances,
+                                                     guideMarginM: margin, requireLead: false,
+                                                     excluding: excluding, context: context).first {
+                return relaxed
+            }
+        }
+        return nil
     }
 
     /// 각 갈라진 구간에서 가장 좋은 후보 1점씩 고른다.
