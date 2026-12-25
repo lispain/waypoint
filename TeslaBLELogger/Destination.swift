@@ -2440,6 +2440,7 @@ struct CommuteRouteSheet: View {
 ///   1km 이상 갈라지면 각 후보의 자동 경유지를 다른 후보와 가장 크게 벌어지는 구간
 ///   (max lateral separation)에 우선 배치해 차가 실제로 서로 다른 길로 가게 하고,
 ///   1km 미만이면 기존 위치 비율 방식으로 뽑는다.
+/// - 성공한 후보(추천·최단)가 모두 이미 무료(toll == 0)면 무료 도로(FREE)는 호출·표시를 생략한다(0.8.2).
 /// - 고속도로 구간 지점이 있으면 자동 전환 거리 기본값을 5km로 넉넉히 잡는다.
 /// - 경유지를 넣은 경로의 도착 시간(소요시간)이 원래 경로보다 일정 이상
 ///   (3분 또는 5% 중 큰 값) 늦어지면 그 지점 조합을 버리고, 지점 1곳만으로 다시
@@ -2705,8 +2706,8 @@ enum KakaoRecommendedRoutePlanner {
         return sets.sorted { $0.count > $1.count }
     }
 
-    /// 현재 위치에서 최종 목적지까지(수동 경유지 경유) 추천·최단·무료 경로를 병렬로 받아
-    /// 각 후보의 자동 경유지를 고른다.
+    /// 현재 위치에서 최종 목적지까지(수동 경유지 경유) 추천·최단 경로를 병렬로 받고(하나라도 유료 도로가
+    /// 있으면 무료 도로도 추가), 각 후보의 자동 경유지를 고른다(0.8.2 추천·최단 모두 무료면 무료 도로 생략).
     /// 길찾기 실패·부적합하면 이유를 담은 .failed를 돌려주고, 호출 쪽은 차로 자동 전송하지 않고
     /// 이유만 알려 준다. 자동 경유지 추출·검증만 실패하면 경유지 없는 후보로 지도 확인 팝업을 띄운다.
     static func plan(originLat: Double, originLon: Double,
@@ -2720,33 +2721,45 @@ enum KakaoRecommendedRoutePlanner {
         }
         let manualPlaces = manualWaypoints.map(\.place)
 
-        // 초기 탐색(0.7.183): 추천(큰길 우선)·최단 시간·무료 도로(유료도로 제외, avoid=toll) 3개 후보를
-        // async let으로 병렬 호출한다. 성공한 후보만으로 정상 진행한다.
+        // 초기 탐색(0.8.2): 추천(큰길 우선)·최단 시간 2개 후보를 async let으로 병렬 호출한다.
+        // 성공한 후보 중 하나라도 유료 도로(toll > 0)를 포함하면 무료 도로(유료도로 제외, avoid=toll)를
+        // 추가로 호출하고, 추천·최단이 모두 이미 무료(toll == 0)면 무료 도로는 호출·표시를 생략한다.
+        // 추천·최단이 둘 다 실패하면 기존 안전장치대로 무료 도로를 단독으로 시도한다.
         async let recommendFetch = fetch(originLat: originLat, originLon: originLon,
                                          waypoints: manualPlaces, final: final.place,
                                          apiKey: key, priority: "RECOMMEND")
         async let timeFetch = fetch(originLat: originLat, originLon: originLon,
                                     waypoints: manualPlaces, final: final.place,
                                     apiKey: key, priority: "TIME")
-        async let freeFetch = fetch(originLat: originLat, originLon: originLon,
-                                    waypoints: manualPlaces, final: final.place,
-                                    apiKey: key, priority: "RECOMMEND", avoid: "toll")
         let recommendOutcome = await recommendFetch
         let timeOutcome = await timeFetch
-        let freeOutcome = await freeFetch
         let recommendBase = recommendOutcome.route
         let timeBase = timeOutcome.route
-        let freeBase = freeOutcome.route
+        // 무료 도로(FREE) 호출 판정(0.8.2):
+        // - 추천·최단 둘 다 실패 → 무료 도로 단독 시도(기존 안전장치)
+        // - 성공한 후보 중 하나라도 유료 도로 포함(toll > 0) → 무료 도로 추가 호출
+        // - 성공한 후보가 모두 이미 무료(toll == 0) → 무료 도로 호출·표시 생략
+        let hasPaidBase = [recommendBase, timeBase].compactMap { $0 }.contains { ($0.tollFare ?? 0) > 0 }
+        let freeSkipped = (recommendBase != nil || timeBase != nil) && !hasPaidBase
+        var freeOutcome: FetchOutcome?
+        var freeBase: RouteData?
+        if !freeSkipped {
+            let outcome = await fetch(originLat: originLat, originLon: originLon,
+                                      waypoints: manualPlaces, final: final.place,
+                                      apiKey: key, priority: "RECOMMEND", avoid: "toll")
+            freeOutcome = outcome
+            freeBase = outcome.route
+        }
         guard recommendBase != nil || timeBase != nil || freeBase != nil else {
             let rShort = recommendOutcome.reason ?? "응답 없음"
             let tShort = timeOutcome.reason ?? "응답 없음"
-            let fShort = freeOutcome.reason ?? "응답 없음"
+            let fShort = freeOutcome?.reason ?? "응답 없음"
             let reason = (rShort == tShort && tShort == fShort)
                 ? "초기 경로 실패 · \(rShort)"
                 : "초기 경로 실패 · 추천 \(rShort) / 최단 \(tShort) / 무료 \(fShort)"
             let detail = "초기 경로 3개 모두 실패 · RECOMMEND=\(recommendOutcome.detail ?? rShort)"
                 + " · TIME=\(timeOutcome.detail ?? tShort)"
-                + " · FREE=\(freeOutcome.detail ?? fShort)"
+                + " · FREE=\(freeOutcome?.detail ?? fShort)"
             return .failed(reason: reason, detail: detail)
         }
         let bases: [(id: String, base: RouteData?)] = [
@@ -2777,6 +2790,7 @@ enum KakaoRecommendedRoutePlanner {
                 item.durationSeconds < best.durationSeconds ? item : best
             }.id
             let diagnostic = "10km 미만 · 자동 경유지 없이 전송 · 후보 \(shortOptions.count)개"
+                + (freeSkipped ? " · 추천·최단 모두 무료 → 무료 도로 생략" : "")
                 + (grouped.notice.map { " · \($0)" } ?? "")
             return .planned(Plan(options: shortOptions,
                                  defaultOptionID: defaultID,
@@ -2819,15 +2833,18 @@ enum KakaoRecommendedRoutePlanner {
         let outcomeByID: [String: OptionOutcome] = [
             "RECOMMEND": recommendOption, "TIME": timeOption, "FREE": freeOption
         ]
-        let initialOutcomeByID: [String: FetchOutcome] = [
-            "RECOMMEND": recommendOutcome, "TIME": timeOutcome, "FREE": freeOutcome
+        var initialOutcomeByID: [String: FetchOutcome] = [
+            "RECOMMEND": recommendOutcome, "TIME": timeOutcome
         ]
+        if let freeOutcome { initialOutcomeByID["FREE"] = freeOutcome }
         let baseByID: [String: RouteData?] = [
             "RECOMMEND": recommendBase, "TIME": timeBase, "FREE": freeBase
         ]
 
         var notes: [String] = []
-        for id in ["RECOMMEND", "TIME", "FREE"] {
+        var noteIDs = ["RECOMMEND", "TIME"]
+        if !freeSkipped { noteIDs.append("FREE") }
+        for id in noteIDs {
             let base = baseByID[id] ?? nil
             let outcome = outcomeByID[id]
             if base.map({ $0.distanceM >= minRouteM }) == true {
@@ -2836,6 +2853,7 @@ enum KakaoRecommendedRoutePlanner {
                 notes.append("\(id) 초기 실패(\(initialOutcomeByID[id]?.reason ?? "응답 없음"))")
             }
         }
+        if freeSkipped { notes.append("추천·최단 모두 무료 → 무료 도로 생략") }
 
         // 10km 이상 후보 중 옵션이 만들어진 것만으로 동일 경로를 합친다.
         let optionCandidates: [(id: String, base: RouteData, option: RouteOption)] = availableBases.compactMap { item in
