@@ -95,8 +95,6 @@ struct SendRecord: Identifiable, Codable {
     var longitude: Double
     var isClient: Bool
     var clientName: String
-    /// 구버전(드라이브로그 내비 모드)에서 저장된 기록과의 호환용 필드. 지금은 쓰지 않는다.
-    var naviPicked: Bool? = nil
     /// 카카오 추천경로에서 자동으로 잡은 경유지인지(0.2.3). 최근 전송 목록에서는 뺀다.
     /// 구버전 저장 기록에는 없을 수 있어 옵셔널이다.
     var isAutoRouteWaypoint: Bool? = nil
@@ -252,39 +250,6 @@ enum KakaoPlaceSearch {
         return first
     }
 
-    private struct CoordAddressResponse: Decodable {
-        struct Document: Decodable {
-            struct Address: Decodable { var address_name: String }
-            var road_address: Address?
-            var address: Address?
-        }
-        var documents: [Document]
-    }
-
-    /// 좌표를 주소로 바꾼다. 좌표만 남은 구간의 추정 표시에 쓴다.
-    static func reverseAddress(latitude: Double, longitude: Double, apiKey: String) async throws -> String {
-        var components = URLComponents(string: "https://dapi.kakao.com/v2/local/geo/coord2address.json")!
-        components.queryItems = [
-            URLQueryItem(name: "x", value: String(longitude)),
-            URLQueryItem(name: "y", value: String(latitude)),
-        ]
-        var request = URLRequest(url: components.url!)
-        request.setValue("KakaoAK \(apiKey)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw NSError(domain: "KakaoCoordAddress", code: code,
-                          userInfo: [NSLocalizedDescriptionKey: "카카오 주소 변환 실패 (HTTP \(code))"])
-        }
-        let decoded = try JSONDecoder().decode(CoordAddressResponse.self, from: data)
-        guard let doc = decoded.documents.first,
-              let name = doc.road_address?.address_name ?? doc.address?.address_name else {
-            throw NSError(domain: "KakaoCoordAddress", code: 0,
-                          userInfo: [NSLocalizedDescriptionKey: "주소를 찾지 못했어요"])
-        }
-        return name
-    }
-
     private static func fetchPage(keyword: String, apiKey: String, near: (lat: Double, lon: Double)?, page: Int) async throws -> [DestinationPlace] {
         var components = URLComponents(string: "https://dapi.kakao.com/v2/local/search/keyword.json")!
         var items = [
@@ -336,7 +301,7 @@ enum NavigationActionEncoder {
         return action(vehicleActionField: 90, inner: inner)
     }
 
-    /// Tesdrive 4.3.3과 같은 field 90 `location:` 형식(2026-12-18 조사 결과).
+    /// 실차에서 확인한 field 90 `location:` 형식(2026-12-18).
     /// `location:<위도>|<경도>|<퍼센트 인코딩한 이름>` — 이름이 없으면 좌표만 쓴다.
     /// trip_plan_options(field 2)·order 필드는 싣지 않는다.
     static func waypointsLocation(name: String, latitude: Double, longitude: Double) -> Data {
@@ -1811,26 +1776,6 @@ struct DestinationView: View {
         }
         scrollRequest = Self.destinationTopID
     }
-
-    private var finalBinding: Binding<StopDraft> {
-        Binding(
-            get: { finalStop ?? StopDraft(place: DestinationPlace(
-                name: "", roadAddress: "", lotAddress: "", latitude: 0, longitude: 0)) },
-            set: { finalStop = $0 }
-        )
-    }
-
-    private func stopBinding(id: UUID) -> Binding<StopDraft> {
-        Binding(
-            get: { waypoints.first { $0.id == id } ?? StopDraft(place: DestinationPlace(
-                name: "", roadAddress: "", lotAddress: "", latitude: 0, longitude: 0)) },
-            set: { newValue in
-                if let index = waypoints.firstIndex(where: { $0.id == id }) {
-                    waypoints[index] = newValue
-                }
-            }
-        )
-    }
 }
 
 /// 집/회사 설정 입력란. 주소만 넣고 버튼을 누르면 카카오 주소 검색으로 좌표를 채운다.
@@ -2593,8 +2538,6 @@ enum KakaoRecommendedRoutePlanner {
     private static let divergentMinSepM: Double = 1_000
     /// 갈라진 구간 경유지 후보에서 출발지·목적지로부터 피할 거리(m).
     private static let divergentEndAvoidM: Double = 1_500
-    /// 갈라진 구간 후보가 다른 경로와 떨어져 있어야 할 최소 거리(m).
-    private static let divergentMinDistM: Double = 500
     /// 갈라진 구간에서 고른 자동 경유지 사이 최소 간격(m).
     private static let divergentSpacingM: Double = 3_000
     /// 이 길이(m) 이상으로 길게 이어지는 갈라진 구간은 최대 이격 지점 1곳만 찍지 않고

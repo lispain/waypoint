@@ -14,7 +14,6 @@ enum DriveTheme {
 
     // 포인트 색
     static let blue = Color(red: 0.180, green: 0.427, blue: 0.980)
-    static let blueDeep = Color(red: 0.098, green: 0.239, blue: 0.608)
     static let green = Color(red: 0.133, green: 0.780, blue: 0.427)
     static let greenDeep = Color(red: 0.071, green: 0.412, blue: 0.243)
     static let red = Color(red: 0.949, green: 0.282, blue: 0.302)

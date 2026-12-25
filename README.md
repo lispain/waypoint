@@ -63,3 +63,4 @@
 
 - SwiftUI, iOS 16.2+. BLE 통신은 [TeslaBLEKeyKit](Packages/TeslaBLEKeyKit)(MIT), 지도·경로는 카카오내비 SDK를 사용합니다.
 - 로컬 빌드는 `xcodegen generate`로 프로젝트를 만든 뒤 코드 서명 없이 `xcodebuild`로 빌드합니다.
+- 0.2.4 정리: 쓰지 않는 코드(좌표→주소 변환·미사용 바인딩)와 예전 주석을 정리했습니다.

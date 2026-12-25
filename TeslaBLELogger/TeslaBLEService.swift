@@ -446,12 +446,9 @@ final class TeslaBLEService {
         return sample
     }
 
-    /// 목적지 전송은 실차 검증된 field 90 `location:위도|경도|encodeURIComponent(이름)`
-    /// 형식 하나만 쓴다(Tesdrive 4.3.3과 같은 방식, 2026-12-18 실차 확인).
-
-    /// TesDrive 방식 BLE 직접 전송: Infotainment 세션 + AES-GCM 암호화 RoutableMessage.
+    /// 목적지 BLE 직접 전송: Infotainment 세션 + AES-GCM 암호화 RoutableMessage.
     /// 기록 중이면 기존 연결을 쓰고, 아니면 일회성으로 연결해 보낸다.
-    /// 실차 검증된 field 90 `location:위도|경도|encodeURIComponent(이름)` 형식 하나만 보낸다.
+    /// 실차 검증된 field 90 `location:위도|경도|encodeURIComponent(이름)` 형식 하나만 보낸다(2026-12-18).
     func sendDestination(vin: String, place: DestinationPlace) async throws {
         let name = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let payload = NavigationActionEncoder.waypointsLocation(
