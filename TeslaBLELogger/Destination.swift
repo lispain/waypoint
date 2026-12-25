@@ -4031,11 +4031,11 @@ struct RouteCompareSheet: View {
                 } else {
                     singleOptionRow(selectedOption)
                 }
-                // 선택한 후보의 예상 통행료 한 줄(0.1.27). 추천·최단은 실제 통행료, 무료 도로는 유료가 남으면 이유를 함께 알린다.
+                // 무료 도로(FREE)에 유료 구간이 불가피하게 남을 때만 보여 주는 통행료 안내 한 줄(0.8.0).
                 if let tollNotice = tollNoticeText(selectedOption) {
                     Text(tollNotice)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(tollNoticeColor(selectedOption))
+                        .foregroundStyle(DriveTheme.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let notice = pending.identicalNotice {
@@ -4120,22 +4120,12 @@ struct RouteCompareSheet: View {
         }
     }
 
-    /// 선택한 후보의 예상 통행료 한 줄(0.1.27).
-    /// - 무료 도로(FREE): 유료가 남으면 "유료 구간 포함(약 O,OOO원) · 무료만으로는 어려워요", 0원이면 무료 안내.
-    /// - 추천·최단 시간: 요금이 있으면 "예상 통행료 약 O,OOO원", 0원이면 "예상 통행료 무료 (0원)", 없으면 nil.
+    /// 무료 도로(FREE)가 유료 구간을 포함할 때만 보여 주는 통행료 안내 한 줄(0.8.0).
+    /// - 무료 도로: 유료 구간이 남을 때만(toll > 0) "유료 구간 포함(약 O,OOO원) · 무료만으로는 어려워요", 0원·없으면 nil.
+    /// - 추천·최단 시간: 금액 줄을 표시하지 않는다(nil).
     private func tollNoticeText(_ option: KakaoRecommendedRoutePlanner.RouteOption) -> String? {
-        guard let toll = option.tollFare else { return nil }
-        if option.isFreeRoad {
-            return toll > 0
-                ? "유료 구간 포함(약 \(Self.commaWon(toll))원) · 무료만으로는 어려워요"
-                : "예상 통행료 무료 (0원)"
-        }
-        return toll > 0 ? "예상 통행료 약 \(Self.commaWon(toll))원" : "예상 통행료 무료 (0원)"
-    }
-
-    /// 통행료가 남으면 주황, 무료면 초록.
-    private func tollNoticeColor(_ option: KakaoRecommendedRoutePlanner.RouteOption) -> Color {
-        (option.tollFare ?? 0) > 0 ? DriveTheme.orange : DriveTheme.green
+        guard option.isFreeRoad, let toll = option.tollFare, toll > 0 else { return nil }
+        return "유료 구간 포함(약 \(Self.commaWon(toll))원) · 무료만으로는 어려워요"
     }
 
     /// 금액 천 단위 콤마 표시(예: 2800 → "2,800").
