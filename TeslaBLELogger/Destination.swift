@@ -97,6 +97,9 @@ struct SendRecord: Identifiable, Codable {
     var clientName: String
     /// 구버전(드라이브로그 내비 모드)에서 저장된 기록과의 호환용 필드. 지금은 쓰지 않는다.
     var naviPicked: Bool? = nil
+    /// 카카오 추천경로에서 자동으로 잡은 경유지인지(0.2.3). 최근 전송 목록에서는 뺀다.
+    /// 구버전 저장 기록에는 없을 수 있어 옵셔널이다.
+    var isAutoRouteWaypoint: Bool? = nil
 
     var address: String { roadAddress.isEmpty ? lotAddress : roadAddress }
     var place: DestinationPlace {

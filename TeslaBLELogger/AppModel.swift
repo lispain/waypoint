@@ -968,7 +968,8 @@ final class AppModel: ObservableObject {
             latitude: stop.place.latitude,
             longitude: stop.place.longitude,
             isClient: stop.effectiveIsClient,
-            clientName: stop.effectiveClientName
+            clientName: stop.effectiveClientName,
+            isAutoRouteWaypoint: stop.isAutoRouteWaypoint
         )
         // 추가와 100개 제한을 한 번의 대입으로 끝내 @Published 전파와 정렬 캐시
         // 무효화가 두 번 일어나지 않게 한다. 최종 배열은 기존과 같다.
@@ -1015,9 +1016,15 @@ final class AppModel: ObservableObject {
 
     /// 최근 전송 목록용. 집/회사는 처음부터 넣지 않는다.
     /// 0.1.26: 같은 목적지는 가장 최근 1개만 남기고 최대 20개까지 보여 준다.
+    /// 0.2.3: 카카오 추천경로로 자동으로 잡은 경유지는 최근 전송에 보이지 않는다.
+    /// (구버전 저장 기록은 이름이 `추천경로 경유지`로 시작하는 경유지도 함께 거른다.)
     var recentSendRecords: [SendRecord] {
         if let cached = cachedRecentSendRecords { return cached }
-        let places = sendRecordsDescending.filter { $0.kind == .place }
+        let places = sendRecordsDescending.filter {
+            $0.kind == .place
+                && $0.isAutoRouteWaypoint != true
+                && !($0.isWaypoint && $0.placeName.hasPrefix("추천경로 경유지"))
+        }
         var seen = Set<String>()
         var result: [SendRecord] = []
         for record in places {
