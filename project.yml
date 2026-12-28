@@ -32,8 +32,7 @@ targets:
           - UIInterfaceOrientationPortrait
         NSBluetoothAlwaysUsageDescription: 차량과 블루투스로 연결해 목적지를 전송합니다.
         NSBluetoothPeripheralUsageDescription: 차량과 블루투스로 연결해 목적지를 전송합니다.
-        NSLocationWhenInUseUsageDescription: 경유지 자동 전환을 위해 현재 위치를 사용합니다.
-        NSLocationAlwaysAndWhenInUseUsageDescription: 백그라운드에서도 경유지 자동 전환을 위해 위치를 사용합니다.
+        NSLocationWhenInUseUsageDescription: 경유지 자동 전환과 주변 장소 검색에 위치를 사용합니다.
         UIBackgroundModes:
           - bluetooth-central
           - location
@@ -57,8 +56,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.lispain.waypoint
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "0.2.4"
-        CURRENT_PROJECT_VERSION: "38"
+        MARKETING_VERSION: "0.2.5"
+        CURRENT_PROJECT_VERSION: "39"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # 카카오내비 SDK(KNSDK) 지도 헤더를 Swift에 노출 (추천경로 비교 팝업용)
         SWIFT_OBJC_BRIDGING_HEADER: TeslaBLELogger/Bridging-Header.h

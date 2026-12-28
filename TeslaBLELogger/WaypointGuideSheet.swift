@@ -64,10 +64,10 @@ struct WaypointGuideSheet: View {
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(DriveTheme.orange)
             VStack(alignment: .leading, spacing: 4) {
-                Text("필수 권한: 위치 '항상 허용' + 블루투스 허용")
+                Text("필수 권한: 위치 '앱을 사용하는 동안' + 블루투스 허용")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(DriveTheme.textPrimary)
-                Text("설정 탭 맨 위 '필수 권한 설정'에서 상태를 확인하세요. 위치를 '앱을 사용하는 동안'으로 두면 화면이 꺼져 있거나 다른 앱을 보는 동안 경유지 자동 전환이 동작하지 않을 수 있어요.")
+                Text("설정 탭 맨 위 '필수 권한 설정'에서 상태를 확인하세요. 위치를 '앱을 사용하는 동안'으로 허용하면 되고, 경로·자동 전환이 켜진 뒤에는 화면이 꺼져 있거나 다른 앱을 보는 동안에도 백그라운드 위치 모드로 경유지 자동 전환이 이어져요.")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

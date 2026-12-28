@@ -126,7 +126,7 @@ struct SettingsView: View {
     // MARK: 필수 권한 설정
 
     /// 설정 탭의 '필수 권한 (위치 · 블루투스)' 카드.
-    /// 백그라운드 경유지 자동 전환에는 위치 '항상 허용'과 블루투스 허용이 필수다.
+    /// 백그라운드 경유지 자동 전환에는 위치 '앱을 사용하는 동안' 권한과 블루투스 허용이 필요하다(화면이 꺼져도 백그라운드 위치 모드로 계속 수신).
     /// 둘 다 허용되면 초록 '완료' 배지와 함께 한 줄로 접어 두고, 탭하면 펼쳐 수정할 수 있다.
     private var permissionSection: some View {
         let done = permissionsAllGood
@@ -156,17 +156,17 @@ struct SettingsView: View {
                 }
                 DriveHairline()
                 DriveInfoRow(title: "위치 권한",
-                             subtitle: "반드시 '항상 허용' (화면 꺼짐·다른 앱 사용 중 자동 전환)") {
+                             subtitle: "'앱을 사용하는 동안' 허용 (화면 꺼짐·다른 앱 사용 중 자동 전환)") {
                     Text(locationStatusInfo.text)
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(locationStatusInfo.color)
                 }
-                Text("'앱을 사용하는 동안'으로 두면 화면을 끄거나 다른 앱을 보는 동안 경유지 반경 진입을 감지하지 못해 자동 전환이 동작하지 않을 수 있어요.")
+                Text("'앱을 사용하는 동안'으로 허용하면 되고, 경로·자동 전환이 켜진 뒤에는 화면이 꺼져 있거나 다른 앱을 보는 동안에도 백그라운드 위치 모드로 경유지 자동 전환이 이어져요.")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text("설정 → 웨이포인트 → 위치 → 항상 허용")
+                Text("설정 → 웨이포인트 → 위치 → 앱을 사용하는 동안")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(DriveTheme.blue)
                 if locationStatus == .notDetermined {
@@ -205,15 +205,14 @@ struct SettingsView: View {
     }
 
     private var permissionsAllGood: Bool {
-        locationStatus == .authorizedAlways && bluetoothAuth == .allowedAlways
+        (locationStatus == .authorizedWhenInUse || locationStatus == .authorizedAlways)
+            && bluetoothAuth == .allowedAlways
     }
 
     private var locationStatusInfo: (text: String, color: Color) {
         switch locationStatus {
-        case .authorizedAlways:
-            return ("항상 허용", DriveTheme.green)
-        case .authorizedWhenInUse:
-            return ("앱 사용 중", DriveTheme.orange)
+        case .authorizedAlways, .authorizedWhenInUse:
+            return ("앱 사용 중", DriveTheme.green)
         case .denied, .restricted:
             return ("거부됨", DriveTheme.orange)
         case .notDetermined:
