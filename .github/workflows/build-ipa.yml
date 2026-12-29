@@ -50,3 +50,22 @@ jobs:
         with:
           name: Waypoint-unsigned-ipa
           path: Waypoint-unsigned.ipa
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Waypoint-unsigned-ipa
+      - name: Publish current main IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" == "$GITHUB_SHA" ]] || exit 0
+          version=$(unzip -p Waypoint-unsigned.ipa 'Payload/*.app/Info.plist' | python3 -c 'import sys,plistlib; print(plistlib.loads(sys.stdin.buffer.read())["CFBundleShortVersionString"])')
+          gh release create "waypoint-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" Waypoint-unsigned.ipa --target "$GITHUB_SHA" --latest --title "Waypoint $version" --notes "Unsigned IPA"
