@@ -168,6 +168,8 @@ final class AppModel: ObservableObject {
     /// BLE 샘플 신선도(최근 12초 이내 수신)를 갱신한다. 1초 타이머와 샘플 수신 때마다 부른다.
     private func refreshSampleFreshness(now: Date = Date()) {
         let fresh = lastSampleAt.map { now.timeIntervalSince($0) < Self.sampleFreshSeconds } ?? false
+        // 차량 BLE 샘플이 들어오면 백그라운드 자동 절전 카운트다운을 취소한다(0.2.7).
+        if fresh { backgroundIdleStartedAt = nil }
         guard isBLESampleFresh != fresh else { return }
         isBLESampleFresh = fresh
         refreshLocationUsage()
@@ -269,6 +271,16 @@ final class AppModel: ObservableObject {
     private var appInForeground = true
     private var lastSampleStaleLogAt: Date?
     private var lastSampleAt: Date?
+    /// 백그라운드 유휴 자동 절전(0.2.7).
+    /// 차량 BLE 미연결 + 진행 중 경로 아님 상태로 백그라운드에 이 시간(초) 이상 머물면
+    /// 위치·BLE 폴링·타이머를 멈춰 배터리를 아낀다(강제 종료가 아니라 복귀 시 즉시 재개).
+    private static let backgroundIdleSleepSeconds: TimeInterval = 300
+    /// 백그라운드에 있는 동안 유휴 조건을 1초마다 지켜보는 감시 태스크.
+    private var backgroundIdleTask: Task<Void, Never>?
+    /// 유휴 조건이 시작된 시각. 조건이 깨지면 nil로 되돌려 카운트다운을 취소한다.
+    private var backgroundIdleStartedAt: Date?
+    /// 자동 절전 상태. true면 위치·BLE 폴링·타이머가 멈춰 있다.
+    private(set) var isBackgroundIdleSleeping = false
 
     init() {
         vin = service.savedVIN ?? ""
@@ -424,6 +436,8 @@ final class AppModel: ObservableObject {
     }
 
     private func beginLogging(auto: Bool) {
+        // 자동 절전 중에 연결을 시작하면 절전을 먼저 풀고 정상 상태로 돌아간다(0.2.7).
+        if isBackgroundIdleSleeping { exitBackgroundIdleSleep() }
         if auto { statusText = "자동으로 연결하는 중..." }
         service.saveVIN(vin)
         UserDefaults.standard.set(vehicleName, forKey: "vehicleName")
@@ -461,6 +475,8 @@ final class AppModel: ObservableObject {
         liveTickerTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
+                // 자동 절전·중지로 취소되면 깨어난 직후 한 번 더 돌지 않고 바로 끝낸다(0.2.7).
+                guard !Task.isCancelled else { return }
                 guard let self, self.isLogging || self.hasRouteWork else { continue }
                 // 위치 콜백이 끊겨도 1초마다 마지막 폰 위치로 자동 전환을 다시 판정한다.
                 if let location = self.lastPhoneLocation,
@@ -542,13 +558,90 @@ final class AppModel: ObservableObject {
         refreshLocationUsage()
     }
 
-    /// 앱의 포그라운드/백그라운드 전환을 반영한다(0.7.144, 0.7.147 보완).
+    /// 앱의 포그라운드/백그라운드 전환을 반영한다(0.7.144, 0.7.147 보완, 0.2.7 자동 절전).
     /// 백그라운드에서도 연결·경유 경로 진행 중에는 위치 업데이트를 유지하고,
     /// 주차 중이고 연결도 경로도 없을 때만 멈춰 배터리를 아낀다.
+    /// 백그라운드로 내려가면 차량 미연결 + 경로 아님 상태를 5분 지켜보다 자동 절전에 들어가고,
+    /// 포그라운드로 돌아오면 카운트다운을 취소하고 멈췄던 서비스를 바로 재개한다.
     func handleScenePhase(isForeground: Bool) {
         guard appInForeground != isForeground else { return }
         appInForeground = isForeground
+        if isForeground {
+            stopBackgroundIdleWatcher(reset: true)
+            if isBackgroundIdleSleeping { exitBackgroundIdleSleep() }
+        } else {
+            startBackgroundIdleWatcher()
+        }
         refreshLocationUsage()
+    }
+
+    // MARK: - 백그라운드 유휴 자동 절전 (0.2.7)
+
+    /// 백그라운드에 있는 동안 '차량 BLE 미연결 + 진행 중 경로 아님' 상태가 5분 이어지면 자동 절전에 들어간다.
+    /// 1초마다 조건을 다시 확인해, BLE가 연결되거나 경로가 생기면 카운트다운을 0으로 되돌린다.
+    private func startBackgroundIdleWatcher() {
+        backgroundIdleTask?.cancel()
+        backgroundIdleStartedAt = nil
+        backgroundIdleTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                guard !self.appInForeground, !self.isBackgroundIdleSleeping else { return }
+                if self.isBackgroundIdleNow {
+                    let started = self.backgroundIdleStartedAt ?? Date()
+                    if self.backgroundIdleStartedAt == nil { self.backgroundIdleStartedAt = started }
+                    if Date().timeIntervalSince(started) >= Self.backgroundIdleSleepSeconds {
+                        self.enterBackgroundIdleSleep()
+                        return
+                    }
+                } else {
+                    self.backgroundIdleStartedAt = nil
+                }
+            }
+        }
+    }
+
+    /// 유휴 감시 태스크를 멈춘다. reset이 true면 카운트다운 시작 시각도 지운다.
+    private func stopBackgroundIdleWatcher(reset: Bool) {
+        backgroundIdleTask?.cancel()
+        backgroundIdleTask = nil
+        if reset { backgroundIdleStartedAt = nil }
+    }
+
+    /// 자동 절전 후보(차량 BLE 미연결 + 경로 진행·전송 대기 아님)인지.
+    /// 차량에 연결돼 샘플이 살아 있거나 경로 안내·전송 작업이 남아 있으면 절전하지 않는다.
+    private var isBackgroundIdleNow: Bool {
+        if service.status == .connected || isBLESampleFresh { return false }
+        if hasRouteWork || !routeStops.isEmpty { return false }
+        return true
+    }
+
+    /// 5분 유휴가 확인되면 위치·BLE 폴링·타이머를 멈춘다(앱은 종료하지 않는다).
+    private func enterBackgroundIdleSleep() {
+        guard !isBackgroundIdleSleeping else { return }
+        isBackgroundIdleSleeping = true
+        backgroundIdleTask = nil
+        backgroundIdleStartedAt = nil
+        // 1) 위치 업데이트 중지
+        refreshLocationUsage()
+        // 2) BLE 폴링·재연결 루프 중지(연결 의도·캐시는 유지해 복귀 시 그대로 재개)
+        service.pauseForIdleSleep()
+        // 3) 1초 티커 중지
+        liveTickerTask?.cancel()
+        liveTickerTask = nil
+        appendLog("진단: 백그라운드 유휴 5분 경과 · 자동 절전 진입")
+    }
+
+    /// 포그라운드 복귀 시 자동 절전을 풀고 멈췄던 서비스를 바로 재개한다.
+    private func exitBackgroundIdleSleep() {
+        guard isBackgroundIdleSleeping else { return }
+        isBackgroundIdleSleeping = false
+        service.resumeFromIdleSleep()
+        if isLogging || hasRouteWork {
+            startLiveTicker()
+        }
+        refreshLocationUsage()
+        appendLog("진단: 자동 절전 해제 · 서비스 재개")
     }
 
     /// 지금 필요한 위치 정밀도를 계산해 LocationManager에 반영한다.
@@ -559,6 +652,11 @@ final class AppModel: ObservableObject {
     /// 연결 중이거나 경유 경로가 살아 있으면 백그라운드에서도 위치 업데이트를 끊지 않아
     /// 화면이 꺼져 있어도 경유지 자동 전환이 동작한다.
     func refreshLocationUsage() {
+        // 백그라운드 유휴 자동 절전 중에는 위치 업데이트를 완전히 멈춘다(0.2.7).
+        if isBackgroundIdleSleeping {
+            locationManager.configure(active: false, highAccuracy: false)
+            return
+        }
         let gearDriving = isBLESampleFresh && (lastSample?.gear.isDriving ?? false)
         let parkedSample = lastSample?.gear == .park
         // 앱이 백그라운드로 내려가도 위치 업데이트를 유지해야 하는 상태.
